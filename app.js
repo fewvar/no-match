@@ -18,18 +18,29 @@ let handsMode=false
 const prism=createPrism(camera,toast,msg=>{
   if($('hint').textContent!==msg)$('hint').textContent=msg
 })
-function switchMode(useHands){
+function switchMode(useHands,space=false){
   measure=performance.now();baseline=count();frames=0
   handsMode=useHands
   $('grid').classList.toggle('selected',!useHands)
-  $('prism').classList.toggle('selected',useHands)
-  $('gestures').hidden=!useHands
+  $('prism').classList.toggle('selected',useHands&&!space)
+  $('space').classList.toggle('selected',space)
+  $('spaceHelp').hidden=!space
+  $('gestures').hidden=!useHands||space
   $('gridHelp').hidden=useHands
   $('hint').textContent=''
   reset()
-  if(useHands)prism.start()
+  if(useHands)prism.start(space)
   else prism.stop()
 }
+function showGuide(on){
+  $('panel').hidden=on;$('manual').hidden=!on
+  $('guideTab').classList.toggle('active',on)
+  $('configTab').classList.toggle('active',!on)
+  $('settings').scrollTop=0
+}
+$('guideTab').onclick=()=>showGuide(true)
+$('configTab').onclick=()=>showGuide(false)
+$('space').onclick=()=>switchMode(true,true)
 $('grid').onclick=()=>switchMode(false)
 $('prism').onclick=()=>switchMode(true)
 $('shape').onclick=()=>prism.change('shape')
@@ -190,7 +201,7 @@ async function openCamera(){
 }
 $('start').onclick=openCamera
 $('flip').onclick=()=>{front=!front;openCamera()}
-$('prefs').onclick=()=>$('settings').showModal()
+$('prefs').onclick=()=>{showGuide(false);$('settings').showModal()}
 $('meter').onchange=e=>$('fps').hidden=!e.target.checked
 const fingers=new Map()
 let origin,base,distance
@@ -234,7 +245,8 @@ function preview(blob,ext){
 }
 $('result').onclose=()=>{
   $('clip').pause();$('clip').removeAttribute('src');$('clip').load();$('still').removeAttribute('src')
-  URL.revokeObjectURL(url)
+  const released=url
+  setTimeout(()=>URL.revokeObjectURL(released),1000)
 }
 $('photo').onclick=()=>{compose();output.toBlob(b=>preview(b,'jpg'),'image/jpeg',.95)}
 function lock(on){

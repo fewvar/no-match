@@ -7,7 +7,7 @@ async function start(){
     wasmBinaryPath:base+'vision_wasm_internal.wasm'
   },{
     baseOptions:{modelAssetPath:base+'hand.task'},
-    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.5,minTrackingConfidence:.5
+    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.42,minHandPresenceConfidence:.43,minTrackingConfidence:.45
   })
   self.onmessage=({data:{image,time,epoch}})=>{
     try{

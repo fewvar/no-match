@@ -44,3 +44,11 @@ nav>*{flex:1;background:#272729;border-radius:6px;font-size:14px}
 #hint{position:fixed;bottom:calc(var(--b) + 90px);background:#0009;border-radius:6px;padding:8px 14px;text-align:center;max-width:80%;font-size:14px}
 #hint:empty{display:none}
 @media(orientation:landscape){#hint{left:50%;transform:translateX(-50%);bottom:var(--b)}}
+#settings form{position:sticky;top:-12px;background:#101112;z-index:2;gap:8px}
+#settings form [type=button]{font:600 14px system-ui;color:#aaa;border-bottom:2px solid transparent;width:auto;padding:0 4px}
+#settings form button.active{border-color:var(--g);color:white}
+#manual h3{margin:22px 0 8px;font-size:17px}
+#manual dt,#manual b{font-size:14px;color:#efffea;font-weight:600}
+#manual dd{margin:4px 0 15px;color:#bbb;font-size:14px;line-height:1.55}
+#manual p{margin:8px 0 14px}
+#spaceHelp{border-left:2px solid var(--g);padding-left:12px}
