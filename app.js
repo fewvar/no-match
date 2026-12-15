@@ -18,22 +18,20 @@ let handsMode=false,spaceMode=false
 const prism=createPrism(camera,toast,msg=>{
   if($('hint').textContent!==msg)$('hint').textContent=msg
 })
-function switchMode(useHands,space=false,build=false){
+function switchMode(useHands,space=false){
   $('solids').hidden=true
-  $('build').classList.toggle('selected',build)
-  $('buildHelp').hidden=!build
   measure=performance.now();baseline=count();frames=0
   handsMode=useHands;spaceMode=space
   c.clearRect(0,0,canvas.width,canvas.height)
   $('grid').classList.toggle('selected',!useHands)
   $('prism').classList.toggle('selected',useHands&&!space)
-  $('space').classList.toggle('selected',space&&!build)
-  $('spaceHelp').hidden=!space||build
+  $('space').classList.toggle('selected',space)
+  $('spaceHelp').hidden=!space
   $('gestures').hidden=!useHands||space
   $('gridHelp').hidden=useHands
   $('hint').textContent=''
   reset()
-  if(useHands)prism.start(space,build)
+  if(useHands)prism.start(space)
   else prism.stop()
 }
 function showGuide(on){
@@ -44,7 +42,6 @@ function showGuide(on){
 }
 $('guideTab').onclick=()=>showGuide(true)
 $('configTab').onclick=()=>showGuide(false)
-$('build').onclick=()=>switchMode(true,true,true)
 $('space').onclick=()=>switchMode(true,true)
 $('grid').onclick=()=>switchMode(false)
 $('prism').onclick=()=>switchMode(true)
@@ -118,7 +115,7 @@ function draw(ms){
   if(video.readyState<2||!video.videoWidth)return
   const t=Math.max(0,ms-startTime)/1000,W=canvas.width,H=canvas.height
   if(!spaceMode)c.clearRect(0,0,W,H)
-  if(handsMode)prism.draw(c,W,H,ms,incoming||video.currentTime||ms,front)
+  if(handsMode)prism.draw(c,W,H,ms,incoming||video.currentTime||ms)
   else drawGrid(ms,t,W,H)
   if(!spaceMode&&t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
   if(recorder){
@@ -264,6 +261,7 @@ canvas.onpointerup=e=>{
     origin=null;return
   }
   if(origin.y-e.y>65&&!recorder)$('prefs').click()
+  else if(spaceMode&&Math.hypot(e.x-origin.x,e.y-origin.y)<14)prism.tap(e.x*canvas.width/innerWidth,e.y*canvas.height/innerHeight)
   else if(!handsMode&&Math.hypot(e.x-origin.x,e.y-origin.y)<18){
     taps.push({x:e.x/innerWidth,y:e.y/innerHeight,multi:e.timeStamp-origin.timeStamp>450})
   }

@@ -1,4 +1,4 @@
-import {Tracks} from './tracking.js'
+import {Tracks,predict} from './tracking.js'
 import {Space,palette} from './space.js'
 const names=['Спектр','Негатив','Тепловизор','Мозаика','Моно']
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
@@ -67,9 +67,11 @@ function makeFilter(camera){
 export function createPrism(camera,notify,status){
   const pool=[]
   const scene=new Space(status)
+  scene.camera=camera
   const menu=palette(document.getElementById('palette'))
   let space=false
   const tracks=new Tracks()
+  let poseTime=0,frozen=false,latency=0
   let missed=0,expanded=false,latest=-Infinity,epoch=0,sent=-Infinity,seen=-Infinity
   let flat=false,mode=0,target=null,shape=null,layer=null
   const gesture=new Gesture()
@@ -88,13 +90,13 @@ export function createPrism(camera,notify,status){
       else if(slow<2)relief=Math.max(0,relief-1)
       samples=slow=0
     }
-    return empty>12?55:[14,30,44][relief]
+    return empty>12?38:[12,23,32][relief]
   }
   function takeUpdates(){const n=updates;updates=0;return n}
   function reset(){
     tracks.items=[];scene.clearInput();menu(null)
     previous=slow=samples=relief=empty=0
-    updates=0;lastFrame=textureFrame=undefined
+    latency=0;missed=0;updates=0;lastFrame=textureFrame=undefined
     epoch++;target=shape=layer=null;gesture.reset();seen=-Infinity
   }
   function stop(){
@@ -110,8 +112,7 @@ export function createPrism(camera,notify,status){
     layer=null
     notify((flat?'Четырёхугольник':'Призма')+' · '+names[mode])
   }
-  function start(useSpace=false,build=false){
-    scene.building=build
+  function start(useSpace=false){
     space=useSpace
     stop();flat=false;mode=0
     status('Загрузка модели рук…')
@@ -129,79 +130,97 @@ export function createPrism(camera,notify,status){
     worker.onmessage=({data})=>{
       if(!pool.includes(slot))return
       slot.busy=false
+      slot.buffer=data.packed
       if(data.error)return worker.onerror(data.error)
       if(data.ready){
-        if(space&&!pool.some(s=>s.ready))status(scene.building?'Щипок на грани · отпусти для установки':scene.burst?'':scene.objects.length?'':'Дважды сожми кулак')
+        if(space&&!pool.some(s=>s.ready))status(scene.burst?'':scene.objects.length?'':'Дважды сожми кулак')
         slot.ready=true;return
       }
       // Each slot has at most one frame in flight. Never rewind the pose.
       if(data.epoch!==epoch||slot.time<=latest)return
       latest=slot.time
-      updates++
       const now=performance.now()
-      if(space&&(settings.open||result.open||!scene.building&&scene.burst?.exploding))return
-      empty=data.hands.length?0:empty+1
-      const w=space?scene.w:slot.w,h=space?scene.h:slot.h
-      const raw=data.hands.map((hand,i)=>hand.map((p,j)=>({
-        x:p.x*w,y:p.y*h,z:p.z*w,world:data.world?.[i]?.[j],side:data.sides?.[i]
-      })))
+      if(settings.open||result.open||space&&scene.burst?.exploding)return
+      const elapsed=now-slot.time
+      // Discard a delayed result only if a recent pose can replace it.
+      if(elapsed>175&&now-Math.max(scene.last||0,seen)<125)return
+      updates++
+      latency=latency ? .88*latency+.12*elapsed : elapsed
+      empty=data.count?0:empty+1
+      const w=slot.w,h=slot.h,raw=[],buf=data.packed
+      let k=0
+      for(let i=0;i<data.count;i++){
+        const hand=[]
+        for(let j=0;j<21;j++){
+          const p={x:buf[k++]*w,y:buf[k++]*h}
+          if(space){
+            p.z=buf[k++]*w;p.side=data.sides[i]
+            p.world={x:buf[k++],y:buf[k++],z:buf[k++]}
+          }
+          hand.push(p)
+        }
+        raw.push(hand)
+      }
       const tracked=tracks.update(raw,data.sides||[],slot.time)
       const hands=tracked.map(o=>o.h)
       if(space){
         scene.update(hands,slot.time,tracked.map(o=>o.id))
         return
       }
-      if(hands.length!==2)return
-      const {freeze,action}=gesture.update(hands,now)
+      if(hands.length!==2){frozen=true;gesture.reset();return}
+      const {freeze,action}=gesture.update(hands,slot.time)
       if(action)change(action)
+      frozen=freeze
       if(!freeze||!target){
+        poseTime=slot.time
         const next=hands.map(h=>[h[4],h[8],h[12]])
-        if(target&&distance(next[0][0],target[0][0])+distance(next[1][0],target[1][0])>
-          distance(next[1][0],target[0][0])+distance(next[0][0],target[1][0]))next.reverse()
+        // Hands already have stable track IDs. Never swap on thumb proximity.
         target=next
-        if(!shape)shape=structuredClone(next)
+        if(!shape)shape=next.map(hand=>hand.map(()=>({x:0,y:0})))
       }
       seen=now;status('')
     }
   }
-  function draw(c,W,H,now,frame,mirror){
+  function draw(c,W,H,now,frame){
     if(!pool.some(slot=>slot.ready))return
+    if(!space&&(settings.open||result.open))return
     if(space){
       scene.resize(W,H)
       if(settings.open||result.open){
-        if(scene.last||scene.menu||scene.builder.action){scene.clearInput();menu(null)}
+        if(scene.last||scene.menu||scene.fx.selected){scene.clearInput();menu(null)}
         return
       }
-      if(!scene.building&&scene.burst?.exploding){scene.draw(c,now);return}
+      if(scene.burst?.exploding){scene.draw(c,now,frame);return}
     }
-    const interval=space?Math.max(!scene.building&&scene.burst?32:0,budget(now)):14
+    const interval=Math.max(space&&scene.burst?28:0,budget(now))
     const fresh=frame!==lastFrame&&now-sent>=interval
     const slot=pool.find(s=>!s.busy)
-    if(fresh&&!slot&&!expanded&&(space||shape)&&now-sent<26&&++missed>=8){
+    if(fresh&&!slot&&!expanded&&!relief&&latency>14&&latency<55&&now-sent<38&&++missed>=5){
       // Stay single-threaded when the camera or the detector is already the limit.
       expanded=true
       try{addWorker()}catch(error){console.warn(error)}
     }
     if(fresh&&slot){
-      sent=slot.time=now;slot.mirror=mirror;slot.busy=true;lastFrame=frame
-      const k=(space&&relief===2?512:640)/Math.max(W,H)
+      sent=slot.time=now;slot.busy=true;lastFrame=frame
+      const k=(relief===2?512:640)/Math.max(W,H)
       if(src.width!==Math.round(W*k)||src.height!==Math.round(H*k)){
         src.width=Math.round(W*k);src.height=Math.round(H*k)
       }
-      slot.w=src.width;slot.h=src.height
+      slot.w=W;slot.h=H
       camera(ctx)
       const current=slot.worker,id=epoch
       function submit(image){
         if(!pool.includes(slot)){image.close();return}
-        current.postMessage({image,time:now,epoch:id},[image])
+        const buffer=slot.buffer
+        current.postMessage({image,time:now,epoch:id,space,buffer},buffer?[image,buffer.buffer]:[image])
       }
       try{
         if(src.transferToImageBitmap)submit(src.transferToImageBitmap())
         else createImageBitmap(src).then(submit).catch(e=>{if(pool.includes(slot))fail(e)})
       }catch(e){fail(e);return}
     }
-    if(space){scene.draw(c,now);menu(scene);return}
-    if(now-seen>450){
+    if(space){scene.draw(c,now,frame);menu(scene);return}
+    if(now-seen>220){
       if(shape){shape=target=layer=null;gesture.reset()}
       status('Покажи обе руки')
       return
@@ -210,16 +229,14 @@ export function createPrism(camera,notify,status){
     if(!layer||frame!==textureFrame){
       layer=filtered(W,H,mode);textureFrame=frame
     }
-    for(let i=0;i<2;i++)for(let j=0;j<3;j++){
-      const p=shape[i][j],to=target[i][j]
-      p.x+=(to.x-p.x)*.5;p.y+=(to.y-p.y)*.5
+    if(!frozen)for(let i=0;i<2;i++)for(let j=0;j<3;j++){
+      predict(target[i][j],now-poseTime,shape[i][j])
     }
-    const w=src.width,h=src.height
+    const w=W,h=H
     const [a,b]=shape
     const faces=flat?[quadrilateral(shape)]:[[a[0],b[0],b[1],a[1]],[a[1],b[1],b[2],a[2]],[a[2],b[2],b[0],a[0]]]
-    c.save();c.scale(W/w,H/h)
+    c.save()
     c.imageSmoothingEnabled=mode!==3
-    c.lineWidth=w/W;c.lineJoin='round';c.strokeStyle='#ffffffe6'
     function path(face){
       c.beginPath();c.moveTo(face[0].x,face[0].y)
       for(const p of face.slice(1))c.lineTo(p.x,p.y)
@@ -238,18 +255,7 @@ export function createPrism(camera,notify,status){
       }
       c.restore()
     })
-    // Each shared prism edge is stroked once.
-    if(flat)path(faces[0])
-    else{
-      c.beginPath()
-      for(const hand of shape){
-        c.moveTo(hand[0].x,hand[0].y)
-        c.lineTo(hand[1].x,hand[1].y);c.lineTo(hand[2].x,hand[2].y)
-        c.closePath()
-      }
-      for(let j=0;j<3;j++){c.moveTo(a[j].x,a[j].y);c.lineTo(b[j].x,b[j].y)}
-    }
-    c.stroke();c.restore()
+    c.restore()
   }
-  return {start,stop,reset,change,draw,takeUpdates,get stars(){return space&&!scene.building?scene.burst:null}}
+  return {tap:(x,y)=>scene.tap(x,y),start,stop,reset,change,draw,takeUpdates,get stars(){return space?scene.burst:null}}
 }

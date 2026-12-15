@@ -150,36 +150,66 @@ field.hands([pose(hand(270,300,'grab'),1)],t+=40)
 assert(!field.exploding)
 field.hands([pose(hand(270,300,'grab'),1)],t+=100)
 assert.equal(field.source,aimed)
+const editor=new Space(()=>{})
+editor.resize(720,1440)
+const box=createObject(3,{x:360,y:720},132)
+editor.objects=[box]
+const gesture=(input,n)=>{for(let i=0;i<n;i++)editor.update(input,t+=25)}
+gesture([hand(390,720,'four')],10)
+assert(!editor.fx.selected)
+gesture([hand(390,720,'four')],16)
+assert.equal(editor.fx.selected.o,box)
+const face=editor.fx.selected.first
+const glitch=editor.fx.tiles[1]
+gesture([hand(glitch.x+30,glitch.y,'four')],4)
+gesture([hand(glitch.x,glitch.y,'grab')],5)
+assert.equal(box.fx[face],1)
+assert(!editor.action&&!editor.fx.selected)
+gesture([hand(350,400)],4)
+editor.tap(360,610)
+const top=editor.fx.selected.first
+assert.notEqual(top,face)
+const blur=editor.fx.tiles[2]
+editor.tap(blur.x,blur.y)
+assert.equal(box.fx[top],2)
+assert.equal(box.fx[face],1)
+editor.tap(360,720)
+const clear=editor.fx.tiles[0]
+editor.tap(clear.x,clear.y)
+assert.equal(box.fx[face],0)
+assert.equal(box.fx[top],2)
+editor.tap(360,610)
+editor.tap(0,0)
+assert.equal(box.fx[top],2)
+editor.objects=[createObject(0,{x:360,y:720},120)]
+editor.tap(360,740)
+assert(editor.fx.selected.n>1)
+editor.tap(glitch.x,editor.fx.tiles[1].y)
+assert.equal(editor.objects[0].fx.filter(Boolean).length,editor.objects[0].faces.length/2)
+console.log('PASS face dwell, pinch, independent effects, tap, reset, cancel, heart')
 
-const build=new Space(()=>{})
-build.building=true;build.resize(720,1440)
-const assembly=build.builder
-const feed=(hands,n=10)=>{for(let i=0;i<n;i++)build.update(hands,t+=25)}
-const at=(kind,x=360,y=720)=>[hand(x,y,kind)]
-feed(at('grab'));assert(assembly.preview?.ghost)
-feed(at('open'));assert.equal(assembly.cells.length,1)
-feed(at('grab'));assert(assembly.preview?.ghost)
-feed(at('open'));assert.equal(assembly.cells.length,2)
-assert.equal(assembly.model.faces.length,10)
-assert.equal(assembly.cells[1].reduce((n,x)=>n+Math.abs(x),0),1)
-feed(at('grab',60,60));feed(at('open'))
-assert.equal(assembly.cells.length,2)
-feed(at('corner'));assert(assembly.preview?.remove)
-feed(at('open'));assert.equal(assembly.cells.length,1)
-for(let i=0;i<2;i++){feed([closed]);feed(at('open'),6)}
-assert.equal(assembly.cells.length,2)
-const beforeTurn=assembly.matrix.slice()
-feed(at('spin'));feed(at('spin',450));feed(at('open'))
-assert.notDeepEqual(assembly.matrix,beforeTurn)
-const oldSize=assembly.size,x1=assembly.x
-feed(pair(230,470,'grab',720));feed(pair(200,580,'grab',720))
-feed(pair(200,580,'open',720))
-assert(assembly.size>oldSize&&assembly.x>x1)
-assert.equal(assembly.cells.length,2)
-feed(at('grab',360,720));feed([],16)
-assert.equal(assembly.cells.length,2)
-assert(!assembly.preview)
-assembly.rebuild(Array.from({length:250},(_,i)=>[i%5,Math.floor(i/25),Math.floor(i/5)%5]))
-assert.equal(assembly.model.faces.length,250)
-assert.equal(build.objects.length,0)
-console.log('PASS grid placement, internal faces, miss, removal, undo, rotate, resize, tracking loss, tower')
+const {predict}=await import('../tracking.js')
+const moving=new Tracks()
+let meanError=0
+for(let i=0;i<180;i++){
+  const now=i*1000/60
+  const path=ms=>360+115*Math.sin(ms*Math.PI/500)
+  const h=hand(path(now),440)
+  h[8].x+=2*Math.sin(i*8.6)
+  const track=moving.update([h],['Right'],now)[0]
+  if(i<10)continue
+  const p=track.h[8],x=p.x
+  const drawn=predict(p,1000/30,{})
+  assert.equal(p.x,x)
+  assert.equal(predict(p,180,{}).x,x)
+  meanError+=Math.abs(drawn.x-path(now+1000/30)+30)
+}
+assert(meanError/170<9)
+const crossing=new Tracks()
+for(let i=0;i<25;i++){
+  const a=hand(100+20*i,400),b=hand(580-20*i,480)
+  const ordered=i%2===0
+  const both=crossing.update(ordered?[a,b]:[b,a],ordered?['Right','Left']:['Left','Right'],i*17)
+  if(i>0)assert.deepEqual(both.map(o=>o.id),[1,2])
+}
+console.log('PASS predicted trajectory, stale pose, crossing hand IDs')

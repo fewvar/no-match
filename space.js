@@ -1,4 +1,5 @@
-import {Build,turn,transformed} from './build.js'
+import {predict} from './tracking.js'
+import {FaceMenu,faceAt,fallbackFX} from './faces.js'
 import {renderer} from './gpu.js'
 import {Stars} from './stars.js'
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
@@ -42,6 +43,13 @@ export function pose(h,id){
   const palm=mean([h[0],h[5],h[9],h[17]])
   const open=kind==='open'&&[8,12,16,20].every(i=>!curled(i))
   return {id,index,middle,tip:h[8],cup:kind==='open'&&cupped(h,s),s,tips,center,kind,p,form,palm,open,fist:[8,12,16,20].every(curled),bunch:tips.every(v=>dist(v,center)<.52*s)}
+}
+function turn(m,a,b,r=0){
+  const ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b),cr=Math.cos(r),sr=Math.sin(r)
+  for(let i=0;i<9;i+=3){
+    const oldY=m[i+1],x=m[i]*ca-m[i+2]*sa,z=m[i]*sa+m[i+2]*ca,y=m[i+1]*cb-z*sb
+    m[i]=x*cr-y*sr;m[i+1]=x*sr+y*cr;m[i+2]=z*cb+sb*oldY
+  }
 }
 function rotate(o,dx,dy,dz=0){
   if(o.matrix)turn(o.matrix,dx,dy,dz)
@@ -140,14 +148,13 @@ export function createObject(i,c,d){
   return o
 }
 function lens(o){
-  if(o.grid)return o.focal
   return Math.max(840,2.4*Math.max(...o.v.map(p=>Math.hypot(p.x,p.y,p.z))))
 }
 function project(o){
   const focal=lens(o)
   return o.v.map(v=>{
     const f=1/Math.max(.5,1+v.z/focal)
-    return {x:o.x+v.x*f,y:o.y+v.y*f}
+    return {x:o.x+v.x*f,y:o.y+v.y*f,inv:f}
   })
 }
 function hit(o,p,r){
@@ -244,13 +251,13 @@ function dissolve(o,now,unit){
 }
 export class Space{
   constructor(status){
-    this.builder=new Build(status)
+    this.fx=new FaceMenu(status)
     this.prevTime=0;this.status=status
     this.dust=[];this.objects=[];this.w=this.h=0
     this.clearInput()
   }
   clearInput(){
-    this.builder.reset()
+    this.fx.reset()
     this.crushAt=null
     this.action=this.preview=this.join=this.hold=this.cursor=this.swipe=null
     this.dualAt=this.fistId=this.owner=this.floatId=this.floating=this.since=this.pinchAt=null
@@ -263,7 +270,6 @@ export class Space{
       for(const o of this.objects){o.x*=w/this.w;o.y*=h/this.h}
       this.clearInput()
     }
-    this.builder.resize(w,h)
     this.w=w;this.h=h;this.unit=Math.min(w,h)/720
   }
   add(o){
@@ -380,10 +386,17 @@ export class Space{
       this.dirty=true
     }
   }
+  tap(x,y){
+    if(this.burst||this.menu||this.action)return
+    if(this.fx.selected){this.fx.apply(this.fx.hit({x,y}),this);return}
+    const hit=faceAt(this.objects,{x,y},project)
+    if(hit){this.clearInput();this.fx.open(hit,this)}
+  }
   update(hands,t,ids=[]){
     const u=this.unit,hs=hands.map((h,i)=>pose(h,ids[i]??i+1)),[a,b]=hs
-    if(this.building){this.builder.update(hs,t);return}
     if(this.burst){this.burst.hands(hs,t);return}
+    if(this.fx.selected){this.fx.update(hs,t,this);return}
+    if(!a||b||a.form!==4)this.fx.hover=null
     const carrier=this.floating&&hs.find(h=>h.id===this.floatId)
     if(carrier?.fist&&!carrier.cup&&t-this.lastCup<480){
       this.last=t
@@ -417,6 +430,9 @@ export class Space{
     if(!b&&this.fist(hs,t))return
     if(this.menu){this.choose(hs,t);return}
     if(this.hover(hs,t)){this.swipe=null;return}
+    if(!b&&!this.action&&!this.block&&this.objects.length&&this.fx.aim(a,t,this,project)){
+      this.swipe=null;return
+    }
     this.flick(!b?a:null,t)
     if(this.action||this.preview)this.dirty=true
     if(b&&this.objects.length){
@@ -501,6 +517,11 @@ export class Space{
       // An active pinch always uses its original pair, even when other tips approach.
       const p=act.type==='corner'?mean(h.tips.slice(0,3)):mix(h.tips[0],h.tips[act.type==='spin'?2:1],.5)
       const dx=p.x-act.p.x,dy=p.y-act.p.y,o=act.o
+      if(act.type==='grab'||act.type==='spin'){
+        const tip=h.tips[act.type==='spin'?2:1],thumb=h.tips[0]
+        act.motion={x:0,y:0,span:h.s,vx:((tip.vx||0)+(thumb.vx||0))*.5,vy:((tip.vy||0)+(thumb.vy||0))*.5}
+        act.sample=t
+      }
       if(act.type==='grab'){o.x+=dx;o.y+=dy}
       if(act.type==='spin')rotate(o,dx/(120*u),dy/(120*u))
       if(act.type==='corner'){
@@ -538,40 +559,51 @@ export class Space{
     this.status({spin:'Вращение',corner:'Вершина',grab:'Перемещение'}[type])
   }
   render(c,list){
+    let texture=null
+    if(this.camera&&list.some(o=>o.filtered)){
+      if(!this.tex){
+        const src=document.createElement('canvas')
+        this.tex=src.getContext('2d',{alpha:false})
+      }
+      texture=this.tex.canvas
+      const k=720/Math.max(this.w,this.h)
+      if(texture.width!==Math.round(this.w*k)||texture.height!==Math.round(this.h*k)){
+        texture.width=Math.round(this.w*k);texture.height=Math.round(this.h*k)
+      }
+      this.camera(this.tex)
+    }
     if(this.gpu===undefined){
       const layer=document.getElementById('solids')
       const init=()=>{
         try{this.gpu=renderer(layer)}catch(error){console.warn(error);this.gpu=null}
-        this.dirty=this.builder.dirty=true
+        this.dirty=true
       }
       layer.addEventListener('webglcontextlost',e=>{
-        e.preventDefault();layer.hidden=true;this.gpu=null;this.dirty=this.builder.dirty=true
+        e.preventDefault();layer.hidden=true;this.gpu=null;this.dirty=true
       })
       layer.addEventListener('webglcontextrestored',init)
       init()
     }
     if(this.gpu){
-      for(const o of list)if(!o.grid){
+      for(const o of list){
         o.matrix??=[1,0,0,0,1,0,0,0,1]
         o.focal=lens(o)
       }
-      if(this.gpu(list,this.w,this.h))return
+      if(this.gpu(list,this.w,this.h,texture,this.prevTime))return
     }
     for(const o of list){
-      if(o.remove){c.save();c.filter='hue-rotate(160deg)'}
-      hologram(c,o.grid?{...o,v:transformed(o)}:o,o.active||o.ghost,this.unit)
-      if(o.remove)c.restore()
+      hologram(c,o,o.active,this.unit)
+      if(texture&&o.filtered)fallbackFX(c,o,project(o),texture,this.prevTime)
     }
   }
-  draw(c,t){
-    if(this.building){
-      const list=this.builder.frame(t)
-      if(list){c.clearRect(0,0,this.w,this.h);this.render(c,list)}
-      return
-    }
+  draw(c,t,frame=t){
     this.advance(t)
+    if(frame!==this.fxFrame&&this.objects.some(o=>o.filtered)){
+      this.dirty=true;this.fxFrame=frame
+    }
     // Keep an unchanged transparent canvas in the compositor over live video.
-    if(!this.dirty&&!this.preview&&!this.burst&&!this.dust.length)return
+    const act=this.action
+    if(!this.dirty&&!this.preview&&!this.burst&&!this.dust.length&&!act?.motion)return
     if(this.burst?.still(t,this.w,this.h)&&!this.dirty)return
     this.dirty=false
     c.clearRect(0,0,this.w,this.h)
@@ -582,7 +614,21 @@ export class Space{
     }
     for(const o of this.objects)o.active=o===this.action?.o||o===this.floating
     if(this.preview)this.preview.active=true
-    this.render(c,this.preview?[...this.objects,this.preview]:this.objects)
+    // Only the displayed transform leads the last sample. Hit tests and releases
+    // use observed positions, so prediction never changes a gesture.
+    const o=act?.o
+    const list=this.preview?[...this.objects,this.preview]:this.objects
+    if(act?.motion&&!act.release&&!act.lost){
+      const {x,y,matrix}=o,delta=predict(act.motion,t-act.sample,{})
+      if(act.type==='grab'){o.x+=delta.x;o.y+=delta.y}
+      else if(matrix&&this.gpu&&!o.changed){
+        o.matrix=matrix.slice()
+        turn(o.matrix,delta.x/(120*this.unit),delta.y/(120*this.unit))
+      }
+      this.render(c,list)
+      o.x=x;o.y=y
+      if(matrix&&act.type==='spin')o.matrix=matrix
+    }else this.render(c,list)
     if(this.dust.length)this.dust=this.dust.filter(draw=>draw(c,t))
 
   }
@@ -594,6 +640,13 @@ export function palette(canvas){
   let key='',tiles
   const buffer=document.createElement('canvas'),b=buffer.getContext('2d')
   return scene=>{
+    if(scene&&(scene.fx.selected||scene.fx.hover)){
+      canvas.hidden=false
+      if(canvas.width!==scene.w||canvas.height!==scene.h){canvas.width=scene.w;canvas.height=scene.h}
+      c.clearRect(0,0,scene.w,scene.h)
+      scene.fx.draw(c,scene);key=''
+      return
+    }
     canvas.hidden=!scene?.menu
     if(canvas.hidden)return
     const {w,h,unit,choice,firstPinch,cursor}=scene

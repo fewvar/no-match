@@ -1,5 +1,7 @@
 const vertex=`
 attribute vec3 pos,normal;
+attribute float effect;
+varying mediump float fx;
 uniform vec2 viewport,center;
 uniform mat3 rotation;
 uniform float size,focal; uniform mediump float line;
@@ -9,14 +11,45 @@ void main(){
   float w=1.0+p.z/focal;
   vec2 xy=(center*2.0/viewport-1.0)*w+2.0*p.xy/viewport;
   gl_Position=vec4(xy.x,-xy.y,p.z/focal-line*.00025,w);
-  N=rotation*normal;
+  N=rotation*normal;fx=effect;
 }`
 const fragment=`
 precision mediump float;
 varying mediump vec3 N;
 uniform vec4 tint;
+uniform sampler2D cameraTex;
+uniform vec2 pixels;
+uniform float tick;
+varying mediump float fx;
+vec3 cameraAt(vec2 uv){return texture2D(cameraTex,uv).rgb;}
+vec3 filterFace(vec2 uv){
+  if(fx<1.5){
+    float band=floor(uv.y*pixels.y/13.);
+    float k=fract(sin(dot(vec2(band,mod(tick,120.)),vec2(4.3,1.71)))*378.);
+    uv.x+=step(.71,k)*(k-.85)*.64;
+    vec2 shift=vec2(5./pixels.x,0.);
+    return vec3(cameraAt(uv+shift).r,cameraAt(uv).g,cameraAt(uv-shift).b);
+  }
+  if(fx<2.5){
+    vec3 sum=vec3(0.);
+    for(int i=-2;i<=2;i++)for(int j=-2;j<=2;j++){
+      vec2 d=vec2(float(i),float(j));
+      sum+=cameraAt(uv+d*3.5/pixels)*(3.-abs(d.x))*(3.-abs(d.y));
+    }
+    return sum/81.;
+  }
+  if(fx<3.5)return cameraAt((floor(uv*pixels/15.)+.5)*15./pixels);
+  vec3 col=cameraAt(uv);
+  if(fx<4.5)return 1.-col;
+  return vec3(dot(col,vec3(.299,.587,.114)));
+}
 uniform float line,heart;
 void main(){
+  if(fx>.5){
+    vec2 uv=gl_FragCoord.xy/pixels;
+    gl_FragColor=vec4(filterFace(vec2(uv.x,1.-uv.y)),1.);
+    return;
+  }
   vec3 n=normalize(N);
   float l=max(0.,dot(n,normalize(vec3(-.44,-.72,-.58))));
   vec3 rgb=tint.rgb*(.43+.75*l);
@@ -44,11 +77,11 @@ function geometry(o){
   }
   o.faces.forEach((f,i)=>{
     for(let j=2;j<f.length;j++)for(const k of [f[0],f[j-1],f[j]]){
-      const p=v[k];tri.push(p.x,p.y,p.z,...(smooth?normals[k]:faces[i]))
+      const p=v[k];tri.push(p.x,p.y,p.z,...(smooth?normals[k]:faces[i]),o.fx?.[i]||0)
     }
   })
   if(!smooth)for(const edge of o.edges)for(const i of edge){
-    const p=v[i];lines.push(p.x,p.y,p.z,0,0,-1)
+    const p=v[i];lines.push(p.x,p.y,p.z,0,0,-1,0)
   }
   return new Float32Array(tri.concat(lines))
 }
@@ -67,13 +100,21 @@ export function renderer(canvas){
   if(!g.getProgramParameter(program,g.LINK_STATUS))throw Error(g.getProgramInfoLog(program))
   g.useProgram(program)
   const u={}
-  for(const s of ['viewport','center','rotation','size','focal','line','tint','heart'])u[s]=g.getUniformLocation(program,s)
+  for(const s of ['viewport','center','rotation','size','focal','line','tint','heart','pixels','tick'])u[s]=g.getUniformLocation(program,s)
   const pos=g.getAttribLocation(program,'pos'),normal=g.getAttribLocation(program,'normal')
+  const effect=g.getAttribLocation(program,'effect')
+  g.enableVertexAttribArray(effect)
+  g.bindTexture(g.TEXTURE_2D,g.createTexture())
+  for(const param of [g.TEXTURE_WRAP_S,g.TEXTURE_WRAP_T])g.texParameteri(g.TEXTURE_2D,param,g.CLAMP_TO_EDGE)
+  g.texParameteri(g.TEXTURE_2D,g.TEXTURE_MIN_FILTER,g.LINEAR)
+  g.texImage2D(g.TEXTURE_2D,0,g.RGBA,1,1,0,g.RGBA,g.UNSIGNED_BYTE,null)
   g.enableVertexAttribArray(pos);g.enableVertexAttribArray(normal)
   g.enable(g.BLEND);g.blendFuncSeparate(g.SRC_ALPHA,g.ONE_MINUS_SRC_ALPHA,g.ONE,g.ONE_MINUS_SRC_ALPHA)
   g.depthFunc(g.LEQUAL)
   const cache=new Map()
-  return (list,w,h)=>{
+  return (list,w,h,texture,time)=>{
+    if(texture)g.texImage2D(g.TEXTURE_2D,0,g.RGBA,g.RGBA,g.UNSIGNED_BYTE,texture)
+    g.uniform2f(u.pixels,w,h);g.uniform1f(u.tick,Math.floor(time/83)%120)
     if(g.isContextLost())return false
     if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
     canvas.hidden=!list.length
@@ -85,31 +126,31 @@ export function renderer(canvas){
       if(!item){item={buffer:g.createBuffer()};cache.set(o,item)}
       g.bindBuffer(g.ARRAY_BUFFER,item.buffer)
       if(!item.count||o.changed){
-        if(!o.grid)o.matrix=identity.slice()
+        o.matrix=identity.slice()
         const data=geometry(o)
         g.bufferData(g.ARRAY_BUFFER,data,g.STATIC_DRAW)
-        item.count=data.length/6;item.lines=o.jewel===0?0:o.edges.length*2
+        item.count=data.length/7;item.lines=o.jewel===0?0:o.edges.length*2
         o.changed=false
       }
-      g.vertexAttribPointer(pos,3,g.FLOAT,false,24,0)
-      g.vertexAttribPointer(normal,3,g.FLOAT,false,24,12)
+      g.vertexAttribPointer(pos,3,g.FLOAT,false,28,0)
+      g.vertexAttribPointer(normal,3,g.FLOAT,false,28,12)
+      g.vertexAttribPointer(effect,1,g.FLOAT,false,28,24)
       g.uniform2f(u.center,o.x,o.y)
       g.uniformMatrix3fv(u.rotation,false,o.matrix||identity)
       g.uniform1f(u.size,o.size||1)
       g.uniform1f(u.focal,o.focal||840)
       g.uniform1f(u.heart,o.jewel===0?1:0)
       g.uniform1f(u.line,0)
-      if(o.ghost)g.disable(g.DEPTH_TEST)
-      else g.enable(g.DEPTH_TEST)
+      g.enable(g.DEPTH_TEST)
       if(o.solid)g.enable(g.CULL_FACE)
       else g.disable(g.CULL_FACE)
-      const tint=o.remove?[1,.1,.17,.65]:o.ghost?[.41,1,.28,.48]:o.jewel===1?[1,.71,.12,1]:o.jewel===2?[.73,.34,1,1]:
-        o.jewel===0?[1,0,0,1]:o.grid?[.13,.72,.95,.84]:o.active?[.39,1,.55,.44]:[.32,.86,1,.34]
+      const tint=o.jewel===1?[1,.71,.12,1]:o.jewel===2?[.73,.34,1,1]:
+        o.jewel===0?[1,0,0,1]:o.active?[.39,1,.55,.44]:[.32,.86,1,.34]
       g.uniform4fv(u.tint,tint)
       g.drawArrays(g.TRIANGLES,0,item.count-item.lines)
       if(item.lines){
         g.uniform1f(u.line,1)
-        g.uniform4fv(u.tint,o.remove?[1,.5,.5,1]:o.ghost||o.active?[.7,1,.56,1]:o.jewel!==undefined?[1,.94,1,.45]:[.75,.97,1,.96])
+        g.uniform4fv(u.tint,o.active?[.7,1,.56,1]:o.jewel!==undefined?[1,.94,1,.45]:[.75,.97,1,.96])
         g.drawArrays(g.LINES,item.count-item.lines,item.lines)
       }
     }
