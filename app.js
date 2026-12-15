@@ -18,19 +18,22 @@ let handsMode=false,spaceMode=false
 const prism=createPrism(camera,toast,msg=>{
   if($('hint').textContent!==msg)$('hint').textContent=msg
 })
-function switchMode(useHands,space=false){
+function switchMode(useHands,space=false,build=false){
+  $('solids').hidden=true
+  $('build').classList.toggle('selected',build)
+  $('buildHelp').hidden=!build
   measure=performance.now();baseline=count();frames=0
   handsMode=useHands;spaceMode=space
   c.clearRect(0,0,canvas.width,canvas.height)
   $('grid').classList.toggle('selected',!useHands)
   $('prism').classList.toggle('selected',useHands&&!space)
-  $('space').classList.toggle('selected',space)
-  $('spaceHelp').hidden=!space
+  $('space').classList.toggle('selected',space&&!build)
+  $('spaceHelp').hidden=!space||build
   $('gestures').hidden=!useHands||space
   $('gridHelp').hidden=useHands
   $('hint').textContent=''
   reset()
-  if(useHands)prism.start(space)
+  if(useHands)prism.start(space,build)
   else prism.stop()
 }
 function showGuide(on){
@@ -41,6 +44,7 @@ function showGuide(on){
 }
 $('guideTab').onclick=()=>showGuide(true)
 $('configTab').onclick=()=>showGuide(false)
+$('build').onclick=()=>switchMode(true,true,true)
 $('space').onclick=()=>switchMode(true,true)
 $('grid').onclick=()=>switchMode(false)
 $('prism').onclick=()=>switchMode(true)
@@ -93,6 +97,7 @@ function camera(context){
 }
 function compose(){
   camera(out)
+  if(!$('solids').hidden)out.drawImage($('solids'),0,0)
   out.drawImage(canvas,0,0)
 }
 function transform(){

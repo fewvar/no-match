@@ -1,3 +1,5 @@
+import {Build,turn,transformed} from './build.js'
+import {renderer} from './gpu.js'
 import {Stars} from './stars.js'
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
 const mix=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t})
@@ -42,6 +44,7 @@ export function pose(h,id){
   return {id,index,middle,tip:h[8],cup:kind==='open'&&cupped(h,s),s,tips,center,kind,p,form,palm,open,fist:[8,12,16,20].every(curled),bunch:tips.every(v=>dist(v,center)<.52*s)}
 }
 function rotate(o,dx,dy,dz=0){
+  if(o.matrix)turn(o.matrix,dx,dy,dz)
   const cx=Math.cos(dx),sx=Math.sin(dx),cy=Math.cos(dy),sy=Math.sin(dy)
   const cz=Math.cos(dz),sz=Math.sin(dz)
   for(const p of o.v){
@@ -70,7 +73,7 @@ function cube(a,b){
 }
 // Two convex caps over a shared outline. Extra rings round out the lobes of the heart.
 function jewel(i,c,d){
-  const n=i===0?32:i===1?16:7
+  const n=i===0?80:i===1?16:7
   const ring=(scale,z,offset=0)=>Array.from({length:n},(_,j)=>{
     const t=j*2*Math.PI/n+offset
     const r=i===1?(j%2?.54:1.28):.85
@@ -82,9 +85,26 @@ function jewel(i,c,d){
   for(const sign of [-1,1]){
     let start=0
     const add=(...f)=>faces.push(sign===1?f:f.reverse())
-    if(i!==1){
+    if(i===0){
+      for(let layer=1;layer<=6;layer++){
+        const a=layer*Math.PI/14,offset=pts.length
+        const k=Math.cos(a)
+        const row=ring(k,sign*.61*Math.sin(a))
+        row.forEach((p,j)=>{
+          const t=j*2*Math.PI/n,blend=Math.sin(a)**2
+          p.x+=(c.x+d*k*Math.sin(t)-p.x)*blend
+          p.y+=(c.y-d*k*Math.cos(t)-p.y)*blend
+        })
+        pts.push(...row)
+        for(let j=0;j<n;j++){
+          const k=(j+1)%n
+          add(start+j,start+k,offset+k);add(start+j,offset+k,offset+j)
+        }
+        start=offset
+      }
+    }else if(i!==1){
       const offset=pts.length
-      pts.push(...ring(i===0?.73:.82,sign*(i===0?.36:.52),i===0?0:sign*.48))
+      pts.push(...ring(.82,sign*.52,sign*.48))
       for(let j=0;j<n;j++){
         const k=(j+1)%n
         add(j,k,offset+k);add(j,offset+k,offset+j)
@@ -92,7 +112,7 @@ function jewel(i,c,d){
       start=offset
     }
     const pole=pts.length
-    pts.push({x:c.x,y:c.y,z:sign*d*[.55,.47,1.52][i]})
+    pts.push({x:c.x,y:c.y,z:sign*d*[.61,.47,1.52][i]})
     for(let j=0;j<n;j++)add(start+j,start+(j+1)%n,pole)
   }
   const o=model(pts,0,faces)
@@ -120,6 +140,7 @@ export function createObject(i,c,d){
   return o
 }
 function lens(o){
+  if(o.grid)return o.focal
   return Math.max(840,2.4*Math.max(...o.v.map(p=>Math.hypot(p.x,p.y,p.z))))
 }
 function project(o){
@@ -156,7 +177,7 @@ function hologram(c,o,active,unit){
     if(o.solid&&cross>=0)continue
     for(let i=0;i<f.length;i++){
       const x=f[i],y=f[(i+1)%f.length]
-      front.add(Math.min(x,y)*128+Math.max(x,y))
+      front.add(Math.min(x,y)*o.v.length+Math.max(x,y))
     }
     stroke(c,pts)
     const A=o.v[f[0]],B=o.v[f[1]],D=o.v[f[2]]
@@ -164,7 +185,7 @@ function hologram(c,o,active,unit){
     const nx=y*n-z*m,ny=z*l-x*n,nz=x*m-y*l
     const light=clamp((-nx*.42-ny*.73-nz*.55)/(Math.hypot(nx,ny,nz)||1),0,1)
     if(o.jewel!==undefined){
-      const hue=[337,42,270][o.jewel]
+      const hue=[355,42,270][o.jewel]
       c.fillStyle='hsl('+hue+',96%,'+Math.round(39+light*41)+'%)'
       c.globalAlpha=.95
     }else{
@@ -172,11 +193,13 @@ function hologram(c,o,active,unit){
       c.globalAlpha=.11+light*.31
     }
     c.fill()
+    if(o.jewel===0){c.strokeStyle=c.fillStyle;c.lineWidth=.85;c.stroke()}
   }
+  if(o.jewel===0){c.restore();return}
   for(const visible of o.jewel!==undefined?[true]:[false,true]){
     c.beginPath()
     for(const [a,b] of o.edges){
-      if(front.has(Math.min(a,b)*128+Math.max(a,b))!==visible)continue
+      if(front.has(Math.min(a,b)*o.v.length+Math.max(a,b))!==visible)continue
       c.moveTo(v[a].x,v[a].y);c.lineTo(v[b].x,v[b].y)
     }
     c.setLineDash(visible?[]:[5*unit,6*unit])
@@ -192,7 +215,7 @@ function hologram(c,o,active,unit){
   }
   c.restore()
 }
-// Particles start on the edges of every object. A cell index bounds link searches.
+// Sample the currently projected edges so both breakup gestures start on the mesh.
 function edgesOf(objects){
   return objects.flatMap(o=>{
     const v=project(o)
@@ -221,11 +244,13 @@ function dissolve(o,now,unit){
 }
 export class Space{
   constructor(status){
+    this.builder=new Build(status)
     this.prevTime=0;this.status=status
     this.dust=[];this.objects=[];this.w=this.h=0
     this.clearInput()
   }
   clearInput(){
+    this.builder.reset()
     this.crushAt=null
     this.action=this.preview=this.join=this.hold=this.cursor=this.swipe=null
     this.dualAt=this.fistId=this.owner=this.floatId=this.floating=this.since=this.pinchAt=null
@@ -238,6 +263,7 @@ export class Space{
       for(const o of this.objects){o.x*=w/this.w;o.y*=h/this.h}
       this.clearInput()
     }
+    this.builder.resize(w,h)
     this.w=w;this.h=h;this.unit=Math.min(w,h)/720
   }
   add(o){
@@ -356,6 +382,7 @@ export class Space{
   }
   update(hands,t,ids=[]){
     const u=this.unit,hs=hands.map((h,i)=>pose(h,ids[i]??i+1)),[a,b]=hs
+    if(this.building){this.builder.update(hs,t);return}
     if(this.burst){this.burst.hands(hs,t);return}
     const carrier=this.floating&&hs.find(h=>h.id===this.floatId)
     if(carrier?.fist&&!carrier.cup&&t-this.lastCup<480){
@@ -429,6 +456,7 @@ export class Space{
           const k=clamp(d/act.d,.85,1.15)
           const size=Math.max(...act.o.v.map(v=>Math.hypot(v.x,v.y,v.z)))
           if(size*k>25*u&&size*k<780*u)for(const v of act.o.v){v.x*=k;v.y*=k;v.z*=k}
+          act.o.changed=true;act.o.matrix=null
           rotate(act.o,0,0,ang-act.ang)
           act.o.x+=m.x-act.m.x;act.o.y+=m.y-act.m.y
           Object.assign(act,{d:Math.max(1,d),ang,m})
@@ -476,6 +504,7 @@ export class Space{
       if(act.type==='grab'){o.x+=dx;o.y+=dy}
       if(act.type==='spin')rotate(o,dx/(120*u),dy/(120*u))
       if(act.type==='corner'){
+        o.changed=true;o.matrix=null
         const v=o.v[act.i],k=1+v.z/lens(o)
         v.x=(p.x-o.x)*k;v.y=(p.y-o.y)*k
       }
@@ -508,19 +537,54 @@ export class Space{
     this.action={type,kind,p,o,i,id:h.id}
     this.status({spin:'Вращение',corner:'Вершина',grab:'Перемещение'}[type])
   }
+  render(c,list){
+    if(this.gpu===undefined){
+      const layer=document.getElementById('solids')
+      const init=()=>{
+        try{this.gpu=renderer(layer)}catch(error){console.warn(error);this.gpu=null}
+        this.dirty=this.builder.dirty=true
+      }
+      layer.addEventListener('webglcontextlost',e=>{
+        e.preventDefault();layer.hidden=true;this.gpu=null;this.dirty=this.builder.dirty=true
+      })
+      layer.addEventListener('webglcontextrestored',init)
+      init()
+    }
+    if(this.gpu){
+      for(const o of list)if(!o.grid){
+        o.matrix??=[1,0,0,0,1,0,0,0,1]
+        o.focal=lens(o)
+      }
+      if(this.gpu(list,this.w,this.h))return
+    }
+    for(const o of list){
+      if(o.remove){c.save();c.filter='hue-rotate(160deg)'}
+      hologram(c,o.grid?{...o,v:transformed(o)}:o,o.active||o.ghost,this.unit)
+      if(o.remove)c.restore()
+    }
+  }
   draw(c,t){
+    if(this.building){
+      const list=this.builder.frame(t)
+      if(list){c.clearRect(0,0,this.w,this.h);this.render(c,list)}
+      return
+    }
     this.advance(t)
     // Keep an unchanged transparent canvas in the compositor over live video.
     if(!this.dirty&&!this.preview&&!this.burst&&!this.dust.length)return
+    if(this.burst?.still(t,this.w,this.h)&&!this.dirty)return
     this.dirty=false
     c.clearRect(0,0,this.w,this.h)
     if(this.burst){
+      if(!this.burst.started||!document.getElementById('solids').hidden){this.render(c,[]);this.burst.started=true}
       if(!this.burst.draw(c,t,this.w,this.h)){this.burst=null;this.clearInput();this.status('')}
       return
     }
-    for(const o of this.objects)hologram(c,o,o===this.action?.o||o===this.floating,this.unit)
+    for(const o of this.objects)o.active=o===this.action?.o||o===this.floating
+    if(this.preview)this.preview.active=true
+    this.render(c,this.preview?[...this.objects,this.preview]:this.objects)
     if(this.dust.length)this.dust=this.dust.filter(draw=>draw(c,t))
-    if(this.preview)hologram(c,this.preview,true,this.unit)
+
   }
 }
 

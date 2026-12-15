@@ -110,7 +110,8 @@ export function createPrism(camera,notify,status){
     layer=null
     notify((flat?'Четырёхугольник':'Призма')+' · '+names[mode])
   }
-  function start(useSpace=false){
+  function start(useSpace=false,build=false){
+    scene.building=build
     space=useSpace
     stop();flat=false;mode=0
     status('Загрузка модели рук…')
@@ -129,13 +130,16 @@ export function createPrism(camera,notify,status){
       if(!pool.includes(slot))return
       slot.busy=false
       if(data.error)return worker.onerror(data.error)
-      if(data.ready){slot.ready=true;return}
+      if(data.ready){
+        if(space&&!pool.some(s=>s.ready))status(scene.building?'Щипок на грани · отпусти для установки':scene.burst?'':scene.objects.length?'':'Дважды сожми кулак')
+        slot.ready=true;return
+      }
       // Each slot has at most one frame in flight. Never rewind the pose.
       if(data.epoch!==epoch||slot.time<=latest)return
       latest=slot.time
       updates++
       const now=performance.now()
-      if(space&&(settings.open||result.open||scene.burst?.exploding))return
+      if(space&&(settings.open||result.open||!scene.building&&scene.burst?.exploding))return
       empty=data.hands.length?0:empty+1
       const w=space?scene.w:slot.w,h=space?scene.h:slot.h
       const raw=data.hands.map((hand,i)=>hand.map((p,j)=>({
@@ -165,12 +169,12 @@ export function createPrism(camera,notify,status){
     if(space){
       scene.resize(W,H)
       if(settings.open||result.open){
-        if(scene.last||scene.menu){scene.clearInput();menu(null)}
+        if(scene.last||scene.menu||scene.builder.action){scene.clearInput();menu(null)}
         return
       }
-      if(scene.burst?.exploding){scene.draw(c,now);return}
+      if(!scene.building&&scene.burst?.exploding){scene.draw(c,now);return}
     }
-    const interval=space?Math.max(scene.burst?32:0,budget(now)):14
+    const interval=space?Math.max(!scene.building&&scene.burst?32:0,budget(now)):14
     const fresh=frame!==lastFrame&&now-sent>=interval
     const slot=pool.find(s=>!s.busy)
     if(fresh&&!slot&&!expanded&&(space||shape)&&now-sent<26&&++missed>=8){
@@ -247,5 +251,5 @@ export function createPrism(camera,notify,status){
     }
     c.stroke();c.restore()
   }
-  return {start,stop,reset,change,draw,takeUpdates,get stars(){return space?scene.burst:null}}
+  return {start,stop,reset,change,draw,takeUpdates,get stars(){return space&&!scene.building?scene.burst:null}}
 }
