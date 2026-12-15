@@ -135,7 +135,7 @@ export function createPrism(camera,notify,status){
       latest=slot.time
       updates++
       const now=performance.now()
-      if(space&&(settings.open||result.open||scene.burst))return
+      if(space&&(settings.open||result.open||scene.burst?.exploding))return
       empty=data.hands.length?0:empty+1
       const w=space?scene.w:slot.w,h=space?scene.h:slot.h
       const raw=data.hands.map((hand,i)=>hand.map((p,j)=>({
@@ -168,9 +168,9 @@ export function createPrism(camera,notify,status){
         if(scene.last||scene.menu){scene.clearInput();menu(null)}
         return
       }
-      if(scene.burst){scene.draw(c,now);return}
+      if(scene.burst?.exploding){scene.draw(c,now);return}
     }
-    const interval=space?budget(now):14
+    const interval=space?Math.max(scene.burst?32:0,budget(now)):14
     const fresh=frame!==lastFrame&&now-sent>=interval
     const slot=pool.find(s=>!s.busy)
     if(fresh&&!slot&&!expanded&&(space||shape)&&now-sent<26&&++missed>=8){
@@ -247,5 +247,5 @@ export function createPrism(camera,notify,status){
     }
     c.stroke();c.restore()
   }
-  return {start,stop,reset,change,draw,takeUpdates}
+  return {start,stop,reset,change,draw,takeUpdates,get stars(){return space?scene.burst:null}}
 }

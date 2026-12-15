@@ -1,3 +1,4 @@
+import {Stars} from './stars.js'
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
 const mix=(a,b,t)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t})
 const mean=points=>points.reduce((p,q,i)=>mix(p,q,1/(i+1)),{x:0,y:0})
@@ -192,51 +193,40 @@ function hologram(c,o,active,unit){
   c.restore()
 }
 // Particles start on the edges of every object. A cell index bounds link searches.
-export function scatter(objects,now,unit){
-  const edges=objects.flatMap(o=>{
+function edgesOf(objects){
+  return objects.flatMap(o=>{
     const v=project(o)
     return o.edges.map(([a,b])=>[v[a],v[b]])
   })
-  const count=Math.min(1800,680+edges.length*24)
-  const particles=Array.from({length:count},(_,i)=>{
+}
+
+function dissolve(o,now,unit){
+  const edges=edgesOf([o])
+  const dust=Array.from({length:920},(_,i)=>{
     const [a,b]=edges[i%edges.length],p=mix(a,b,Math.random())
-    const t=Math.random()*Math.PI*2,s=unit*(55+Math.random()**2*600)
-    return {...p,u:s*Math.cos(t),v:s*Math.sin(t),size:unit*(1+Math.random()*2.5)}
+    const angle=Math.random()*Math.PI*2,speed=unit*(22+Math.random()**2*245)
+    return {...p,dx:speed*Math.cos(angle),dy:speed*Math.sin(angle),size:unit*(1+Math.random()*2.8),life:620+Math.random()*750}
   })
-  return (c,time)=>{
-    const t=(time-now)/1000
-    if(t>2.65)return false
-    const travel=1-Math.exp(-2.2*t),cell=42*unit,map=new Map()
-    c.save();c.globalAlpha=clamp((2.65-t)/1.15,0,1)
-    c.beginPath()
-    for(let i=0;i<particles.length;i++){
-      const p=particles[i]
-      p.a=p.x+p.u*travel;p.b=p.y+p.v*travel+unit*28*t*t
-      if(i%4)continue
-      const k=Math.floor(p.a/cell)+Math.floor(p.b/cell)*8192
-      let links=0
-      for(const d of [-8193,-8192,-8191,-1,0,1,8191,8192,8193]){
-        const q=map.get(k+d)
-        if(q&&(p.a-q.a)**2+(p.b-q.b)**2<cell*cell*1.6){
-          c.moveTo(p.a,p.b);c.lineTo(q.a,q.b)
-          if(++links===3)break
-        }
-      }
-      map.set(k,p)
+  return (c,t)=>{
+    if(t-now>1370)return false
+    c.save();c.fillStyle='#fff'
+    for(const p of dust){
+      const f=clamp((t-now)/p.life,0,1),k=1-(1-f)**3
+      if(f===1)continue
+      c.globalAlpha=1-f*f
+      c.fillRect(p.x+p.dx*k,p.y+p.dy*k-unit*84*f*f,p.size,p.size)
     }
-    c.lineWidth=.85*unit;c.strokeStyle='#a1faff88';c.stroke()
-    c.fillStyle='#ccffff'
-    for(const p of particles)c.fillRect(p.a,p.b,p.size,p.size)
     c.restore();return true
   }
 }
 export class Space{
   constructor(status){
     this.prevTime=0;this.status=status
-    this.objects=[];this.w=this.h=0
+    this.dust=[];this.objects=[];this.w=this.h=0
     this.clearInput()
   }
   clearInput(){
+    this.crushAt=null
     this.action=this.preview=this.join=this.hold=this.cursor=this.swipe=null
     this.dualAt=this.fistId=this.owner=this.floatId=this.floating=this.since=this.pinchAt=null
     this.closed=this.first=this.needOpen=this.menu=this.pinched=this.block=false
@@ -313,7 +303,7 @@ export class Space{
   hover(hs,t){
     const h=this.floatId?hs.find(v=>v.id===this.floatId&&v.cup):hs.find(v=>v.cup)
     if(!h||!this.objects.length||this.action||this.hold){
-      if(this.floating&&t-this.lastCup<155)return true
+      if(this.floating&&t-this.lastCup<(hs.some(v=>v.id===this.floatId&&v.open)?155:320))return true
       if(this.floating){this.floating.speed=1.45;this.status('')}
       this.floating=null;this.floatId=null;return false
     }
@@ -366,7 +356,21 @@ export class Space{
   }
   update(hands,t,ids=[]){
     const u=this.unit,hs=hands.map((h,i)=>pose(h,ids[i]??i+1)),[a,b]=hs
-    if(this.burst)return
+    if(this.burst){this.burst.hands(hs,t);return}
+    const carrier=this.floating&&hs.find(h=>h.id===this.floatId)
+    if(carrier?.fist&&!carrier.cup&&t-this.lastCup<480){
+      this.last=t
+      this.crushAt??=t
+      if(t-this.crushAt>=100){
+        this.dust.push(dissolve(this.floating,t,u))
+        this.objects=this.objects.filter(o=>o!==this.floating)
+        this.clearInput()
+        this.closed=this.needOpen=true;this.fistId=carrier.id;this.fistTime=t
+        this.status('')
+      }
+      return
+    }
+    this.crushAt=null
     if(!a){
       if(t-this.last>280&&this.last){
         const menu=this.menu
@@ -382,6 +386,7 @@ export class Space{
     }
     this.ownedAt=t
     if(this.first&&t-this.fistTime>1150){this.first=false;this.status('')}
+    if(this.needOpen&&this.closed&&b&&hs.some(h=>h.id===this.fistId)){this.fist(hs,t);return}
     if(!b&&this.fist(hs,t))return
     if(this.menu){this.choose(hs,t);return}
     if(this.hover(hs,t)){this.swipe=null;return}
@@ -399,7 +404,7 @@ export class Space{
       }
       if(this.join?.armed&&t-this.join.time<2000){
         if(Math.abs(a.center.x-b.center.x)>this.join.gap+1.35*this.join.scale){
-          this.burst=scatter(this.objects,t,u)
+          this.dust=[];this.burst=new Stars(edgesOf(this.objects),t,this.w,this.h)
           this.objects=[];this.clearInput();this.status('')
         }
         return
@@ -506,14 +511,15 @@ export class Space{
   draw(c,t){
     this.advance(t)
     // Keep an unchanged transparent canvas in the compositor over live video.
-    if(!this.dirty&&!this.preview&&!this.burst)return
+    if(!this.dirty&&!this.preview&&!this.burst&&!this.dust.length)return
     this.dirty=false
     c.clearRect(0,0,this.w,this.h)
     if(this.burst){
-      if(!this.burst(c,t)){this.burst=null;this.status('')}
+      if(!this.burst.draw(c,t,this.w,this.h)){this.burst=null;this.clearInput();this.status('')}
       return
     }
     for(const o of this.objects)hologram(c,o,o===this.action?.o||o===this.floating,this.unit)
+    if(this.dust.length)this.dust=this.dust.filter(draw=>draw(c,t))
     if(this.preview)hologram(c,this.preview,true,this.unit)
   }
 }

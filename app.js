@@ -209,15 +209,41 @@ let origin,base,distance
 function span(){
   const [a,b]=fingers.values();return Math.hypot(a.x-b.x,a.y-b.y)
 }
+function sky(){
+  const field=spaceMode&&prism.stars
+  if(!field)return null
+  field.touchUntil=performance.now()+900
+  field.input=field.focus=null
+  return field
+}
+canvas.addEventListener('wheel',e=>{
+  const field=sky()
+  if(!field)return
+  e.preventDefault()
+  field.magnify(field.zoom*Math.exp(-e.deltaY*.002))
+},{passive:false})
 canvas.onpointerdown=e=>{
+  const field=sky()
+  if(field)field.vx=field.vy=0
   canvas.setPointerCapture(e.pointerId)
   fingers.set(e.pointerId,e)
   origin=fingers.size===1?e:null
-  if(fingers.size===2){base=zoom;distance=Math.max(1,span())}
+  if(fingers.size===2){base=field?.zoom??zoom;distance=Math.max(1,span())}
 }
 canvas.onpointermove=e=>{
-  if(!fingers.has(e.pointerId))return
+  const prev=fingers.get(e.pointerId)
+  if(!prev)return
   fingers.set(e.pointerId,e)
+  const field=sky()
+  if(field){
+    if(fingers.size===2)field.magnify(base*span()/distance)
+    else if(fingers.size===1){
+      if(origin&&Math.hypot(e.x-origin.x,e.y-origin.y)<6)return
+      origin=null
+      field.rotate((e.x-prev.x)*field.width/innerWidth,(e.y-prev.y)*field.height/innerHeight,e.timeStamp-prev.timeStamp)
+    }
+    return
+  }
   if(fingers.size===2){
     zoom=Math.max(1,Math.min(5,base*span()/distance))
     transform();toast(zoom.toFixed(1)+'×')
@@ -227,6 +253,11 @@ canvas.onpointercancel=e=>{fingers.delete(e.pointerId);origin=null}
 canvas.onpointerup=e=>{
   fingers.delete(e.pointerId)
   if(!origin)return
+  const field=sky()
+  if(field){
+    if(Math.hypot(e.x-origin.x,e.y-origin.y)<8)field.tap(e.x*field.width/innerWidth,e.y*field.height/innerHeight,performance.now())
+    origin=null;return
+  }
   if(origin.y-e.y>65&&!recorder)$('prefs').click()
   else if(!handsMode&&Math.hypot(e.x-origin.x,e.y-origin.y)<18){
     taps.push({x:e.x/innerWidth,y:e.y/innerHeight,multi:e.timeStamp-origin.timeStamp>450})

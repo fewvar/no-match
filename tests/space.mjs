@@ -108,3 +108,45 @@ scene.advance(t);scene.advance(t+=60)
 assert(heart.x<660&&heart.speed>0)
 show([aim],10);assert.equal(scene.floating,null)
 console.log('PASS double fist, hover, two pinches, drag, fixed owner, palm, nine meshes, duplicate rejection')
+
+show([cup],12)
+assert.equal(scene.floating,heart)
+const closed=hand(605,420)
+for(const i of [8,12,16,20])closed[i].y=530
+assert(pose(closed,1).fist)
+show([closed],2)
+assert.equal(scene.objects.length,3)
+show([closed],12)
+assert.equal(scene.objects.length,2)
+assert(!scene.objects.includes(heart)&&!scene.burst&&!scene.first)
+assert.equal(scene.dust.length,1)
+show([aim]);show([closed])
+assert(!scene.menu&&scene.first)
+const sky=s.burst
+const palm=pose(hand(210,330),'A')
+sky.hands([palm],t+=1000)
+sky.hands([pose(hand(250,330),'A')],t+=40)
+assert(sky.yaw>0)
+const grabs=x=>[pose(hand(x,300,'grab'),1),pose(hand(500,300,'grab'),2)]
+sky.hands(grabs(200),t+=40)
+sky.hands(grabs(100),t+=40)
+assert(sky.zoom>1)
+const target=sky.nodes.at(-1)
+target.u=target.v=300
+sky.visible=[target]
+assert(!sky.tap(40,40,t))
+assert(sky.tap(300,300,t))
+assert.equal(sky.source,target)
+assert(sky.nodes.every(n=>n===target||n.at>t&&n.at<sky.end&&n.parent.at<n.at))
+assert(!sky.tap(300,300,t+25))
+console.log('PASS single crush, separate menu, sky rotation, zoom, full chain')
+const field=fresh.burst
+const aimed=field.nodes[0]
+aimed.u=270;aimed.v=300
+field.visible=[aimed]
+field.hands([pose(hand(300,300,'four'),1)],t+=1000)
+assert.equal(field.focus,aimed)
+field.hands([pose(hand(270,300,'grab'),1)],t+=40)
+assert(!field.exploding)
+field.hands([pose(hand(270,300,'grab'),1)],t+=100)
+assert.equal(field.source,aimed)
