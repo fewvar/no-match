@@ -1,11 +1,13 @@
 import {overlay} from './effect.js'
 import {pulse,silence,soundTracks} from './sound.js'
 const $=id=>document.getElementById(id)
-const video=$('feed'),canvas=$('view'),c=canvas.getContext('2d',{alpha:false})
+const video=$('feed'),canvas=$('view'),c=canvas.getContext('2d')
 const sample=document.createElement('canvas'),sc=sample.getContext('2d',{willReadFrequently:true})
 const worker=new Worker('./tracker.js')
 let stream,front=false,zoom=1,epoch=0,busy=false,taps=[],points=[],nodes=[],lastSample=-1
-let startTime=0,beat=0,last=-1,frames=0,measure=0,raf,inset=0,camFrames=0,lastCam=-1,session=0
+let startTime=0,beat=0,last=-1,frames=0,measure=0,raf,inset=0,baseline=0,session=0
+const output=document.createElement('canvas'),out=output.getContext('2d',{alpha:false})
+let incoming=0,frameHandle,sourceMode='',motion=false,previousMotion=0,lastMotion=-1
 let recorder,started,url,toastTimer
 function toast(msg){
   $('toast').textContent=msg;clearTimeout(toastTimer)
@@ -21,8 +23,8 @@ function resize(){
   }
   const scale=Math.min(1600/Math.max(innerWidth,innerHeight),720/Math.min(innerWidth,innerHeight))
   const w=Math.round(innerWidth*scale/2)*2,h=Math.round(innerHeight*scale/2)*2
-  canvas.width=w;canvas.height=h
-  sample.width=Math.round(w*320/Math.max(w,h));sample.height=Math.round(h*320/Math.max(w,h))
+  canvas.width=output.width=w;canvas.height=output.height=h
+  sample.width=Math.round(w*256/Math.max(w,h));sample.height=Math.round(h*256/Math.max(w,h))
   inset=parseFloat(getComputedStyle($('launch')).paddingTop)*720/Math.min(innerHeight,innerWidth)
   reset()
 }
@@ -32,51 +34,102 @@ worker.onmessage=({data})=>{
   if(data.epoch!==epoch)return
   const was=points.some(p=>p.locked)
   points=data.points
+  const moving=points.some(p=>p.energy>22)
+  if(data.change>.022 || moving && data.change>.002 || data.missed===false && !was && points.some(p=>p.locked))motion=true
+  previousMotion=data.change
   if(data.missed)toast("Выбери более контрастную деталь")
   else if(was&&!points.some(p=>p.locked))toast('Поиск')
   for(const n of nodes)n.dead=true
   for(const p of points){
     let n=nodes.find(a=>a.id===p.id)
-    if(!n){n={...p,x:.5,y:.46};nodes.push(n)}
-    Object.assign(n,{tx:p.x,ty:p.y,dead:false,locked:p.locked})
+    if(!n){n=lastSample-startTime<200?{...p,x:.5,y:.46}:{...p};nodes.push(n)}
+    Object.assign(n,{tx:p.x,ty:p.y,dead:false,energy:p.energy,locked:p.locked})
   }
   nodes=nodes.filter(n=>!n.dead)
 }
 worker.onerror=()=>toast('Ошибка отслеживания. Перезагрузи страницу.')
+// Preview is a composited video layer. Only export needs a full camera copy.
+function camera(context){
+  const W=context.canvas.width,H=context.canvas.height
+  const scale=Math.max(W/video.videoWidth,H/video.videoHeight)*zoom
+  const w=video.videoWidth*scale,h=video.videoHeight*scale
+  context.setTransform(front?-1:1,0,0,1,front?W:0,0)
+  context.drawImage(video,(W-w)/2,(H-h)/2,w,h)
+  context.resetTransform()
+}
+function compose(){
+  camera(out)
+  out.drawImage(canvas,0,0)
+}
+function transform(){
+  video.style.transform='scale('+(front?-zoom:zoom)+','+zoom+')'
+}
+function observeFrames(current){
+  if(current!==session||!video.requestVideoFrameCallback)return
+  frameHandle=video.requestVideoFrameCallback((_,meta)=>{
+    incoming=meta.presentedFrames
+    observeFrames(current)
+  })
+}
+function count(){
+  return video.requestVideoFrameCallback?incoming:video.getVideoPlaybackQuality?.().totalVideoFrames
+}
 function draw(ms){
   raf=requestAnimationFrame(draw)
   if(video.readyState<2||!video.videoWidth)return
   const t=Math.max(0,ms-startTime)/1000,W=canvas.width,H=canvas.height
-  const scale=Math.max(W/video.videoWidth,H/video.videoHeight)*zoom
-  const w=video.videoWidth*scale,h=video.videoHeight*scale
-  function camera(context,ratioX,ratioY){
-    context.setTransform(front?-ratioX:ratioX,0,0,ratioY,front?W*ratioX:0,0)
-    context.drawImage(video,(W-w)/2,(H-h)/2,w,h)
-    context.resetTransform()
-  }
-  camera(c,1,1)
-  if(!busy&&ms-lastSample>=41){
+  if(!busy&&ms-lastSample>=46){
     const w=sample.width,h=sample.height
-    camera(sc,w/W,h/H)
+    camera(sc)
     const buffer=sc.getImageData(0,0,w,h).data.buffer
     worker.postMessage({buffer,w,h,epoch,taps},[buffer])
     busy=true;taps=[];lastSample=ms
   }
-  if(pulse(t)){beat++;last=t}
-  for(const p of nodes){p.x+=(p.tx-p.x)*.54;p.y+=(p.ty-p.y)*.54}
-  overlay(c,W,H,nodes,t,beat,last,(Math.sin(t*.7-Math.PI/2)+1)/2,inset)
-  if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
-  if(recorder)$('timer').textContent=new Date(Math.max(0,ms-started)).toISOString().slice(14,19)
-  frames++
-  const current=video.getVideoPlaybackQuality?.().totalVideoFrames
-  if(current!==lastCam){camFrames++;lastCam=current}
-  if(ms-measure>=1000){
-    $('fps').textContent=Math.round(1000*frames/(ms-measure))+' FPS'+(current?' · CAM '+Math.round(1000*camFrames/(ms-measure)):'')
-    measure=ms;frames=camFrames=0
+  const hit=pulse(t)
+  const burst=motion&&t-lastMotion>(previousMotion>.07?.065:.105)
+  if(hit||burst&&t-last>.085){
+    beat++;last=t
+    if(burst)lastMotion=t
   }
+  motion=false
+  for(const p of nodes){p.x+=(p.tx-p.x)*.54;p.y+=(p.ty-p.y)*.54}
+  c.clearRect(0,0,W,H)
+  overlay(c,W,H,nodes,t,beat,last,(Math.sin(t*.7-Math.PI/2)+1)/2,inset,sample)
+  if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
+  if(recorder){
+    compose()
+    const label=new Date(Math.max(0,ms-started)).toISOString().slice(14,19)
+    if($('timer').textContent!==label)$('timer').textContent=label
+  }
+  frames++
+  if(ms-measure>=1500){
+    const current=count(),rate=1000/(ms-measure)
+    const cam=current==null?'—':Math.round((current-baseline)*rate)
+    $('fps').textContent='CAM '+cam+' · FX '+Math.round(frames*rate)
+    $('stats').textContent=sourceMode+' · '+$('fps').textContent
+    measure=ms;frames=0;baseline=current
+  }
+}
+async function requestCamera(){
+  const facingMode={ideal:front?'user':'environment'}
+  const get=video=>navigator.mediaDevices.getUserMedia({video:{facingMode,...video},audio:false})
+  const size={width:{ideal:1280},height:{ideal:720}}
+  try{
+    return await get({...size,frameRate:{min:60,ideal:60}})
+  }catch(e){
+    if(!['OverconstrainedError','ConstraintNotSatisfiedError','TypeError','NotFoundError'].includes(e.name))throw e
+  }
+  const s=await get({...size,frameRate:{ideal:60}})
+  const lens=s.getVideoTracks()[0],max=lens.getCapabilities?.().frameRate?.max
+  const target=Math.min(max||60,60)
+  if((lens.getSettings().frameRate||0)<target){
+    try{await lens.applyConstraints({frameRate:{min:target,ideal:target},width:{ideal:960},height:{ideal:540}})}catch{}
+  }
+  return s
 }
 function stop(){
   session++;cancelAnimationFrame(raf)
+  if(frameHandle!=null)video.cancelVideoFrameCallback?.(frameHandle)
   stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null
   $('controls').hidden=true;$('launch').hidden=false
 }
@@ -85,9 +138,7 @@ async function openCamera(){
   $('message').textContent='Разреши доступ к камере'
   $('start').disabled=true
   try{
-    const s=await navigator.mediaDevices.getUserMedia({audio:false,video:{
-      facingMode:{ideal:front?'user':'environment'},width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:60}
-    }})
+    const s=await requestCamera()
     if(current!==session){s.getTracks().forEach(t=>t.stop());return}
     stream=s;video.srcObject=s
     await video.play()
@@ -95,7 +146,14 @@ async function openCamera(){
     const lens=s.getVideoTracks()[0]
     if(lens.getSettings().facingMode)front=lens.getSettings().facingMode==='user'
     lens.onended=()=>{if(current===session)suspend()}
-    zoom=1;resize();startTime=measure=performance.now();beat=0;last=-1
+    const {width,height,frameRate}=lens.getSettings()
+    sourceMode=width+'×'+height+' · режим '+(frameRate?Math.round(frameRate):'—')+' FPS'
+    $('stats').textContent=sourceMode
+    $('fps').textContent='CAM … · FX …'
+    if(frameRate&&frameRate<59.5)toast('Камера выдала '+Math.round(frameRate)+' FPS вместо 60')
+    frames=incoming=0;baseline=count();observeFrames(current)
+    motion=false;lastMotion=-1
+    zoom=1;transform();resize();startTime=measure=performance.now();beat=0;last=-1
     $('launch').hidden=true;$('controls').hidden=false
     raf=requestAnimationFrame(draw)
   }catch(error){console.warn(error.name,error.message)
@@ -124,7 +182,7 @@ canvas.onpointermove=e=>{
   fingers.set(e.pointerId,e)
   if(fingers.size===2){
     zoom=Math.max(1,Math.min(5,base*span()/distance))
-    toast(zoom.toFixed(1)+'×')
+    transform();toast(zoom.toFixed(1)+'×')
   }
 }
 canvas.onpointercancel=e=>{fingers.delete(e.pointerId);origin=null}
@@ -152,7 +210,7 @@ $('result').onclose=()=>{
   $('clip').pause();$('clip').removeAttribute('src');$('still').removeAttribute('src')
   URL.revokeObjectURL(url)
 }
-$('photo').onclick=()=>canvas.toBlob(b=>preview(b,'jpg'),'image/jpeg',.95)
+$('photo').onclick=()=>{compose();output.toBlob(b=>preview(b,'jpg'),'image/jpeg',.95)}
 function lock(on){
   for(const id of ['prefs','flip','photo'])$(id).disabled=on
   $('record').classList.toggle('on',on)
@@ -166,7 +224,7 @@ $('record').onclick=()=>{
   if(recorder){if(recorder.state==='recording')recorder.stop();return}
   let videoStream
   try{
-    videoStream=canvas.captureStream(30)
+    compose();videoStream=output.captureStream(60)
     const tracks=soundTracks()
     const mix=new MediaStream([...videoStream.getVideoTracks(),...tracks])
     const mimeType=['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))

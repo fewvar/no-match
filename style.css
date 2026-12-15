@@ -5,7 +5,7 @@
 [hidden]{display:none!important}
 body{background:black;color:white;font:16px system-ui;margin:0;overscroll-behavior:none;user-select:none;-webkit-user-select:none}
 #view,#launch,body{position:fixed;inset:0;width:100%;height:100%;overflow:hidden}
-#view{touch-action:none;-webkit-touch-callout:none}#feed{position:absolute;width:1px;height:1px}
+#view{touch-action:none;-webkit-touch-callout:none}#feed{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;will-change:transform}
 button,a{display:grid;place-items:center;min-height:44px;background:transparent;color:inherit;border:0;font:inherit;cursor:pointer;text-decoration:none;touch-action:manipulation}
 button:active,a:active{opacity:.6}
 #launch{background:#000;display:grid;grid-template-rows:auto 1fr auto;padding:var(--t) max(6vw,22px) var(--b);text-align:center}
@@ -21,7 +21,7 @@ p{font-size:14px;color:#b5b5b5;line-height:1.55}
 #start{width:100%;padding:0 20px;height:56px;border-radius:5px}
 #start span{font-size:24px}small{display:block;color:#aaa;height:30px;padding-top:12px}
 #controls{position:absolute;inset:auto 0 var(--b);display:flex;align-items:center;justify-content:center;gap:7vw;pointer-events:none}
-#controls button{pointer-events:auto;background:#1119;border-radius:50%;width:46px;height:46px;backdrop-filter:blur(8px)}
+#controls button{pointer-events:auto;background:#1119;border-radius:50%;width:46px;height:46px;}
 #controls #prefs{position:fixed;right:max(15px,env(safe-area-inset-right));top:calc(var(--t) + 32px)}
 svg{width:23px;fill:none;stroke:white;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 #controls #record{width:62px;height:62px;border:2px solid white}

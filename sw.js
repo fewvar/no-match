@@ -1,4 +1,4 @@
-const key='no-match-v1'
+const key='no-match-v2'
 const files=['./','index.html','manifest.webmanifest','style.css','app.js','sound.js','effect.js','tracker.js','mono.woff2','bold.woff2','icon180.png','icon192.png','icon512.png']
 self.oninstall=e=>e.waitUntil(caches.open(key).then(c=>c.addAll(files.map(f=>new Request(f,{cache:'reload'})))).then(()=>self.skipWaiting()))
 self.onactivate=e=>e.waitUntil((async()=>{

@@ -52,7 +52,11 @@ onmessage=({data:d})=>{
   w=d.w;h=d.h
   const g=new Uint8Array(w*h),a=new Uint8Array(d.buffer)
   for(let i=0;i<g.length;i++)g[i]=(a[4*i]+2*a[4*i+1]+a[4*i+2])>>2
-  if(prev)points=points.filter(p=>follow(p,g))
+  let changed=0
+  if(prev){
+    for(let i=0;i<g.length;i+=4)if(Math.abs(g[i]-prev[i])>27)changed++
+    points=points.filter(p=>follow(p,g))
+  }
   const candidates=corners(g),radius=Math.min(w,h)*.15
   const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
   let missed=false
@@ -69,13 +73,21 @@ onmessage=({data:d})=>{
   }
   const visible=[]
   for(const p of points.sort((a,b)=>Number(b.locked)-Number(a.locked))){
-    if(p.locked||p.y>h*.1&&p.y<h*.81&&visible.every(q=>dist(p,q)>radius*.72))visible.push(p)
+    if(p.locked||p.y>h*.1&&p.y<h*.81&&visible.every(q=>dist(p,q)>radius*.48))visible.push(p)
   }
   points=visible
   for(const p of candidates){
-    if(points.length>=12)break
-    if(p.y>h*.1&&p.y<h*.81&&points.every(q=>dist(p,q)>radius))add(p.x,p.y,false)
+    if(points.length>=18)break
+    if(p.y>h*.1&&p.y<h*.81&&points.every(q=>dist(p,q)>radius*.53))add(p.x,p.y,false)
+  }
+  for(const p of points){
+    let delta=0
+    if(prev)for(let y=-4;y<=4;y+=2)for(let x=-4;x<=4;x+=2){
+      const k=(p.y+y)*w+p.x+x
+      delta+=Math.abs(g[k]-prev[k])
+    }
+    p.energy=Math.max((p.energy||0)*.62,delta/25)
   }
   prev=g
-  postMessage({epoch,missed,points:points.map(p=>({...p,x:p.x/w,y:p.y/h}))})
+  postMessage({epoch,missed,change:changed*4/g.length,points:points.map(p=>({...p,x:p.x/w,y:p.y/h}))})
 }
