@@ -13,19 +13,25 @@
 <button id="photo" aria-label="Снять фото"><svg viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2Z"/><circle cx="12" cy="13" r="4"/></svg></button>
 <button id="record" aria-label="Записать видео"></button>
 <button id="flip" aria-label="Сменить камеру"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6M21 13a9 9 0 0 1-16 5l-2-3m0 6v-6h6"/></svg></button>
-<output id="timer"></output></div>
+<span id="hint"></span><output id="timer"></output></div>
 <section id="launch">
 <header><span>NO MATCH</span><span>01 / CAM</span></header>
 <main><img src="icon512.png" alt=""><h1>NO MATCH</h1></main>
 <footer><p id="message">Камера и звук обрабатываются на устройстве</p>
 <button id="start">Открыть камеру <span>↗</span></button>
 <small id="offline"></small></footer></section>
-<dialog id="settings"><form method="dialog"><strong>Настройки · 02</strong><button aria-label="Закрыть">×</button></form>
-<p>Источник ритма</p><nav><button id="silent" class="selected">Без звука</button><button id="mic">Микрофон</button><button id="track">Трек</button></nav>
+<dialog id="settings"><form method="dialog"><strong>Настройки · 03</strong><button aria-label="Закрыть">×</button></form>
+<nav><button id="grid" class="selected">NO MATCH</button><button id="prism">Призма</button></nav>
+<section id="gestures" hidden>
+<p>Покажи обе руки. Разведи большой, указательный и средний пальцы. Для щипка соедини пальцы одной руки и снова разведи.</p>
+<p>Большой + указательный меняют форму. Большой + средний переключают фильтр.</p>
+<nav><button id="shape">Сменить форму</button><button id="filter">Сменить фильтр</button></nav>
+</section>
+<p>Источник звука</p><nav><button id="silent" class="selected">Без звука</button><button id="mic">Микрофон</button><button id="track">Трек</button></nav>
 <input type="file" id="file" accept="audio/*" hidden>
 <div id="player" hidden><p id="title"></p><audio id="audio" controls playsinline></audio></div>
 <p id="info"></p><label><input id="meter" type="checkbox"> Показывать FPS</label>
-<p id="stats"></p><p>CAM — кадры видео, FX — отрисовка разметки. Всплески реагируют на движение и звук.</p><p>Касание фиксирует цель, повторное снимает захват. Удерживай, чтобы добавить ещё одну. Сведи или разведи два пальца для зума.</p>
+<p id="stats"></p><p>CAM — кадры видео, FX — отрисовка разметки.</p><p id="gridHelp">Всплески реагируют на движение и звук. Касание фиксирует цель, повторное снимает захват. Удерживай, чтобы добавить ещё одну. Сведи или разведи два пальца для зума.</p>
 <p>Свайп вверх открывает настройки. Кнопка с камерой снимает фото, круг запускает запись. При повороте телефона запись завершится.</p>
 </dialog>
 <dialog id="result"><form method="dialog"><strong>Просмотр</strong><button aria-label="Закрыть">×</button></form>

@@ -1,3 +1,4 @@
+import {createPrism} from './prism.js'
 import {overlay} from './effect.js'
 import {pulse,silence,soundTracks} from './sound.js'
 const $=id=>document.getElementById(id)
@@ -13,7 +14,27 @@ function toast(msg){
   $('toast').textContent=msg;clearTimeout(toastTimer)
   toastTimer=setTimeout(()=>$('toast').textContent='',2100)
 }
+let handsMode=false
+const prism=createPrism(camera,toast,msg=>{
+  if($('hint').textContent!==msg)$('hint').textContent=msg
+})
+function switchMode(useHands){
+  handsMode=useHands
+  $('grid').classList.toggle('selected',!useHands)
+  $('prism').classList.toggle('selected',useHands)
+  $('gestures').hidden=!useHands
+  $('gridHelp').hidden=useHands
+  $('hint').textContent=''
+  reset()
+  if(useHands)prism.start()
+  else prism.stop()
+}
+$('grid').onclick=()=>switchMode(false)
+$('prism').onclick=()=>switchMode(true)
+$('shape').onclick=()=>prism.change('shape')
+$('filter').onclick=()=>prism.change('effect')
 function reset(){
+  prism.reset()
   epoch++;points=[];nodes=[];taps=[];lastSample=-1
 }
 function resize(){
@@ -78,6 +99,25 @@ function draw(ms){
   raf=requestAnimationFrame(draw)
   if(video.readyState<2||!video.videoWidth)return
   const t=Math.max(0,ms-startTime)/1000,W=canvas.width,H=canvas.height
+  c.clearRect(0,0,W,H)
+  if(handsMode)prism.draw(c,W,H,ms)
+  else drawGrid(ms,t,W,H)
+  if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
+  if(recorder){
+    compose()
+    const label=new Date(Math.max(0,ms-started)).toISOString().slice(14,19)
+    if($('timer').textContent!==label)$('timer').textContent=label
+  }
+  frames++
+  if(ms-measure>=1500){
+    const current=count(),rate=1000/(ms-measure)
+    const cam=current==null?'—':Math.round((current-baseline)*rate)
+    $('fps').textContent='CAM '+cam+' · FX '+Math.round(frames*rate)
+    $('stats').textContent=sourceMode+' · '+$('fps').textContent
+    measure=ms;frames=0;baseline=current
+  }
+}
+function drawGrid(ms,t,W,H){
   if(!busy&&ms-lastSample>=46){
     const w=sample.width,h=sample.height
     camera(sc)
@@ -93,22 +133,7 @@ function draw(ms){
   }
   motion=false
   for(const p of nodes){p.x+=(p.tx-p.x)*.54;p.y+=(p.ty-p.y)*.54}
-  c.clearRect(0,0,W,H)
   overlay(c,W,H,nodes,t,beat,last,(Math.sin(t*.7-Math.PI/2)+1)/2,inset,sample)
-  if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
-  if(recorder){
-    compose()
-    const label=new Date(Math.max(0,ms-started)).toISOString().slice(14,19)
-    if($('timer').textContent!==label)$('timer').textContent=label
-  }
-  frames++
-  if(ms-measure>=1500){
-    const current=count(),rate=1000/(ms-measure)
-    const cam=current==null?'—':Math.round((current-baseline)*rate)
-    $('fps').textContent='CAM '+cam+' · FX '+Math.round(frames*rate)
-    $('stats').textContent=sourceMode+' · '+$('fps').textContent
-    measure=ms;frames=0;baseline=current
-  }
 }
 async function requestCamera(){
   const facingMode={ideal:front?'user':'environment'}
@@ -190,7 +215,7 @@ canvas.onpointerup=e=>{
   fingers.delete(e.pointerId)
   if(!origin)return
   if(origin.y-e.y>65&&!recorder)$('prefs').click()
-  else if(Math.hypot(e.x-origin.x,e.y-origin.y)<18){
+  else if(!handsMode&&Math.hypot(e.x-origin.x,e.y-origin.y)<18){
     taps.push({x:e.x/innerWidth,y:e.y/innerHeight,multi:e.timeStamp-origin.timeStamp>450})
   }
   origin=null
@@ -207,7 +232,7 @@ function preview(blob,ext){
   $('result').showModal()
 }
 $('result').onclose=()=>{
-  $('clip').pause();$('clip').removeAttribute('src');$('still').removeAttribute('src')
+  $('clip').pause();$('clip').removeAttribute('src');$('clip').load();$('still').removeAttribute('src')
   URL.revokeObjectURL(url)
 }
 $('photo').onclick=()=>{compose();output.toBlob(b=>preview(b,'jpg'),'image/jpeg',.95)}
@@ -245,7 +270,7 @@ $('record').onclick=()=>{
 }
 function suspend(){
   if(recorder?.state==='recording')recorder.stop()
-  silence();stop();$('fps').hidden=true;$('meter').checked=false
+  switchMode(false);silence();stop();$('fps').hidden=true;$('meter').checked=false
   $('settings').close();$('message').textContent='Камера остановлена'
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)suspend()})

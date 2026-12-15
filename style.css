@@ -41,3 +41,6 @@ nav>*{flex:1;background:#272729;border-radius:6px;font-size:14px}
 #controls{inset:0 max(12px,env(safe-area-inset-right)) 0 auto;flex-direction:column;gap:4vh}
 #controls #prefs{left:max(12px,env(safe-area-inset-left));right:auto}
 #timer{left:45%;top:12px}#fps{top:50%;left:max(12px,env(safe-area-inset-left))}}
+#hint{position:fixed;bottom:calc(var(--b) + 90px);background:#0009;border-radius:6px;padding:8px 14px;text-align:center;max-width:80%;font-size:14px}
+#hint:empty{display:none}
+@media(orientation:landscape){#hint{left:50%;transform:translateX(-50%);bottom:var(--b)}}

@@ -24,7 +24,7 @@ function init(){
   return ctx.resume()
 }
 export function silence(){
-  version++;reset();show('silent','Реакция на движение. Запись без звука.')
+  version++;reset();show('silent','Запись без звука.')
 }
 $('silent').onclick=silence
 $('mic').onclick=async()=>{
