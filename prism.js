@@ -95,9 +95,23 @@ export function createPrism(camera,notify,status){
   const src=typeof OffscreenCanvas==='function'?new OffscreenCanvas(1,1):document.createElement('canvas')
   const ctx=src.getContext('2d',{alpha:false})
   let lastFrame,textureFrame,updates=0
+  let previous=0,slow=0,samples=0,relief=0,empty=0
+  const settings=document.getElementById('settings'),result=document.getElementById('result')
+  // When presentation misses frames, reduce inference duty before sacrificing preview frames.
+  function budget(now){
+    const gap=now-previous;previous=now
+    if(gap>24&&gap<180)slow++
+    if(++samples===40){
+      if(slow>5)relief=Math.min(2,relief+1)
+      else if(slow<2)relief=Math.max(0,relief-1)
+      samples=slow=0
+    }
+    return empty>12?55:[14,30,44][relief]
+  }
   function takeUpdates(){const n=updates;updates=0;return n}
   function reset(){
     history=[];scene.clearInput()
+    previous=slow=samples=relief=empty=0
     updates=0;lastFrame=textureFrame=undefined
     epoch++;target=shape=layer=null;gesture.reset();seen=-Infinity
   }
@@ -115,6 +129,7 @@ export function createPrism(camera,notify,status){
     notify((flat?'Четырёхугольник':'Призма')+' · '+names[mode])
   }
   function start(useSpace=false){
+    if(space!==useSpace){scene.drawing=false;scene.draft=[];scene.fistLocked=false}
     space=useSpace
     stop();flat=false;mode=0
     status('Загрузка модели рук…')
@@ -139,11 +154,14 @@ export function createPrism(camera,notify,status){
       latest=slot.time
       updates++
       const now=performance.now()
-      if(space&&document.querySelector('dialog[open]')){scene.clearInput();return}
+      if(space&&(settings.open||result.open||scene.burst))return
+      empty=data.hands.length?0:empty+1
       const hands=stabilize(data.hands.map(h=>h.map(p=>({x:p.x*src.width,y:p.y*src.height}))),now)
       if(space){
-        const scale=scene.w/src.width
-        scene.update(hands.map(h=>h.map(p=>({x:p.x*scale,y:p.y*scene.h/src.height}))),now)
+        const sx=scene.w/src.width,sy=scene.h/src.height
+        // Front-facing input was mirrored for display before detection.
+        const sides=(data.sides||[]).map(side=>slot.mirror?(side==='Left'?'Right':'Left'):side)
+        scene.update(hands.map(h=>h.map(p=>({x:p.x*sx,y:p.y*sy}))),slot.time,sides)
         return
       }
       if(hands.length!==2)return
@@ -159,10 +177,18 @@ export function createPrism(camera,notify,status){
       seen=now;status('')
     }
   }
-  function draw(c,W,H,now,frame){
+  function draw(c,W,H,now,frame,mirror){
     if(!pool.some(slot=>slot.ready))return
-    if(space)scene.resize(W,H)
-    const fresh=frame!==lastFrame&&now-sent>=14
+    if(space){
+      scene.resize(W,H)
+      if(settings.open||result.open){
+        if(scene.last)scene.clearInput()
+        return
+      }
+      if(scene.burst){scene.draw(c,now);return}
+    }
+    const interval=space?budget(now):14
+    const fresh=frame!==lastFrame&&now-sent>=interval
     const slot=pool.find(s=>!s.busy)
     if(fresh&&!slot&&!expanded&&(space||shape)&&now-sent<26&&++missed>=8){
       // Stay single-threaded when the camera or the detector is already the limit.
@@ -170,8 +196,8 @@ export function createPrism(camera,notify,status){
       try{addWorker()}catch(error){console.warn(error)}
     }
     if(fresh&&slot){
-      sent=slot.time=now;slot.busy=true;lastFrame=frame
-      const k=640/Math.max(W,H)
+      sent=slot.time=now;slot.mirror=mirror;slot.busy=true;lastFrame=frame
+      const k=(space&&relief===2?512:640)/Math.max(W,H)
       if(src.width!==Math.round(W*k)||src.height!==Math.round(H*k)){
         src.width=Math.round(W*k);src.height=Math.round(H*k)
       }

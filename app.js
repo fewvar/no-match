@@ -14,13 +14,14 @@ function toast(msg){
   $('toast').textContent=msg;clearTimeout(toastTimer)
   toastTimer=setTimeout(()=>$('toast').textContent='',2100)
 }
-let handsMode=false
+let handsMode=false,spaceMode=false
 const prism=createPrism(camera,toast,msg=>{
   if($('hint').textContent!==msg)$('hint').textContent=msg
 })
 function switchMode(useHands,space=false){
   measure=performance.now();baseline=count();frames=0
-  handsMode=useHands
+  handsMode=useHands;spaceMode=space
+  c.clearRect(0,0,canvas.width,canvas.height)
   $('grid').classList.toggle('selected',!useHands)
   $('prism').classList.toggle('selected',useHands&&!space)
   $('space').classList.toggle('selected',space)
@@ -111,10 +112,10 @@ function draw(ms){
   raf=requestAnimationFrame(draw)
   if(video.readyState<2||!video.videoWidth)return
   const t=Math.max(0,ms-startTime)/1000,W=canvas.width,H=canvas.height
-  c.clearRect(0,0,W,H)
-  if(handsMode)prism.draw(c,W,H,ms,incoming||video.currentTime||ms)
+  if(!spaceMode)c.clearRect(0,0,W,H)
+  if(handsMode)prism.draw(c,W,H,ms,incoming||video.currentTime||ms,front)
   else drawGrid(ms,t,W,H)
-  if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
+  if(!spaceMode&&t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
   if(recorder){
     compose()
     const label=new Date(Math.max(0,ms-started)).toISOString().slice(14,19)

@@ -12,7 +12,7 @@ async function start(){
   self.onmessage=({data:{image,time,epoch}})=>{
     try{
       const result=detector.detectForVideo(image,time)
-      postMessage({hands:result.landmarks,epoch})
+      postMessage({hands:result.landmarks,sides:result.handedness.map(h=>h[0]?.categoryName),epoch})
     }catch(error){postMessage({error:String(error)})}
     finally{image.close()}
   }

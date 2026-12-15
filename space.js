@@ -17,15 +17,18 @@ export function pose(h){
   const p=triple?mean(tips.slice(0,3)):mix(h[4],h[kind==='spin'?12:8],.5)
   const curled=i=>dist(h[i],h[0])<dist(h[i-2],h[0])*1.06
   const form=index>.6&&!curled(8)&&curled(16)&&curled(20)?(curled(12)?4:6):0
-  return {s,tips,center,kind,p,form,fist:[8,12,16,20].every(curled),bunch:tips.every(v=>dist(v,center)<.52*s)}
+  const palm=mean([h[0],h[5],h[9],h[17]])
+  const open=kind==='open'&&[8,12,16,20].every(i=>!curled(i))
+  return {s,tips,center,kind,p,form,palm,open,fist:[8,12,16,20].every(curled),bunch:tips.every(v=>dist(v,center)<.52*s)}
 }
 function rotate(o,dx,dy,dz=0){
+  const cx=Math.cos(dx),sx=Math.sin(dx),cy=Math.cos(dy),sy=Math.sin(dy)
+  const cz=Math.cos(dz),sz=Math.sin(dz)
   for(const p of o.v){
-    for(const [a,b,t] of [['x','z',dx],['y','z',dy],['x','y',dz]]){
-      const x=p[a],y=p[b]
-      p[a]=x*Math.cos(t)-y*Math.sin(t)
-      p[b]=x*Math.sin(t)+y*Math.cos(t)
-    }
+    const x=p.x*cx-p.z*sx,z=p.x*sx+p.z*cx
+    const y=p.y*cy-z*sy
+    p.z=p.y*sy+z*cy
+    p.x=x*cz-y*sz;p.y=x*sz+y*cz
   }
 }
 function model(points,n=0){
@@ -82,9 +85,10 @@ function hologram(c,o,active,unit){
   }
   c.beginPath()
   for(const [a,b] of o.edges){c.moveTo(v[a].x,v[a].y);c.lineTo(v[b].x,v[b].y)}
-  c.lineWidth=1.3*unit;c.strokeStyle=active?'#aaff80':'#afffff'
-  c.shadowBlur=6*unit;c.shadowColor=c.strokeStyle;c.stroke()
-  c.shadowBlur=0;c.lineWidth=.65*unit;c.strokeStyle='#fff';c.stroke()
+  c.strokeStyle=active?'#aaff80':'#afffff'
+  c.globalAlpha=.16;c.lineWidth=4*unit;c.stroke()
+  c.globalAlpha=1;c.lineWidth=1.35*unit;c.stroke()
+  c.lineWidth=.65*unit;c.strokeStyle='#fff';c.stroke()
   c.restore()
 }
 // Particles start on the edges of every object. A cell index bounds link searches.
@@ -128,12 +132,16 @@ export function scatter(objects,now,unit){
 }
 export class Space{
   constructor(status){
-    this.status=status;this.objects=[];this.draft=[];this.w=this.h=0
+    this.drawing=false;this.fistLocked=false;this.prevTime=0
+    this.status=msg=>status(this.drawing?('РИСОВАНИЕ'+(msg?' · '+msg:'')):msg)
+    this.objects=[];this.draft=[];this.w=this.h=0
     this.clearInput()
   }
   clearInput(){
     this.action=null;this.preview=null;this.join=null;this.hold=null
-    this.cancelAt=null;this.last=0;this.block=false;this.cursor=null
+    this.fistStart=this.openStart=null
+    this.last=0;this.block=false;this.cursor=null;this.swipe=null
+    this.dirty=true
   }
   resize(w,h){
     if(w===this.w&&h===this.h)return
@@ -144,26 +152,95 @@ export class Space{
     this.w=w;this.h=h;this.unit=Math.min(w,h)/720
   }
   add(o){
-    this.objects.push(o);this.preview=null;this.draft=[]
+    this.dirty=true;this.objects.push(o);this.preview=null;this.draft=[]
     this.block=true;this.action=null;this.hold=null
     this.status('Фигура закреплена · разожми пальцы')
   }
-  update(hands,t){
+  togglePen(hs,sides,t){
+    const right=hs.find((h,i)=>sides[i]==='Right')
+    if(!right||!right.fist)this.fistStart=null
+    if(!right||!right.open)this.openStart=null
+    if(this.fistLocked){
+      if(right?.open){
+        this.openStart??=t
+        if(t-this.openStart>=100){this.fistLocked=false;this.fistStart=null;this.status('')}
+      }
+      return true
+    }
+    if(!right?.fist||hs.length===2&&hs.every(h=>h.bunch))return false
+    this.fistStart??=t
+    if(t-this.fistStart>=230){
+      this.drawing=!this.drawing;this.fistLocked=true;this.draft=[]
+      this.clearInput();this.status(this.drawing?'Раскрой ладонь':'Рисование выключено')
+    }
+    return true
+  }
+  flick(hand,t){
+    if(!hand?.open||this.action||this.drawing||!this.objects.length||t<this.cooldown){
+      this.swipe=null;return
+    }
+    const p=hand.palm,start=this.swipe
+    if(!start||t-start.t>230||t-start.last>95||dist(p,start.prev)>hand.s*1.35){
+      this.swipe={p,t,last:t,prev:p};return
+    }
+    const dx=p.x-start.p.x,dy=p.y-start.p.y,dt=t-start.t
+    start.prev=p;start.last=t
+    if(dt<45||Math.abs(dx)<Math.max(hand.s*.85,80*this.unit)||Math.abs(dx)<Math.abs(dy)*2)return
+    const speed=dx/(dt*this.unit)
+    if(Math.abs(speed)<.67)return
+    // Positive rotation moves the near face to the right.
+    for(const o of this.objects)o.speed=Math.sign(dx)*clamp(Math.abs(speed)*4.5,3,11)
+    this.cooldown=t+520;this.swipe=null
+  }
+  advance(t){
+    const dt=clamp((t-(this.prevTime||t))/1000,0,.08)
+    this.prevTime=t
+    const decay=Math.exp(-1.18*dt)
+    for(const o of this.objects){
+      if(!o.speed)continue
+      if(this.action?.o===o){o.speed=0;continue}
+      rotate(o,o.speed*(1-decay)/1.18,0)
+      o.speed*=decay
+      if(Math.abs(o.speed)<.04)o.speed=0
+      this.dirty=true
+    }
+  }
+  update(hands,t,sides=[]){
     const u=this.unit,hs=hands.map(pose),[a,b]=hs
     if(this.burst)return
     if(!a){
-      if(t-this.last>260){this.clearInput();this.status(this.objects.length?'':'Два щипка в воздухе · разведи руки')}
+      this.fistStart=this.openStart=null
+      if(t-this.last>260&&this.last){this.clearInput();this.status(this.drawing||this.objects.length?'':'Два щипка в воздухе · разведи руки')}
       return
     }
+    if(t-this.last>180)this.fistStart=this.openStart=null
     this.last=t
-    if(!b&&a.fist&&this.draft.length){
-      this.cancelAt??=t
-      if(t-this.cancelAt>400){
-        this.draft=[];this.action=null;this.block=true;this.status('Контур отменён')
+    if(this.togglePen(hs,sides,t)){this.swipe=null;return}
+    this.flick(!b?a:null,t)
+    if(this.drawing){
+      // A point commits only after a deliberate single pinch and release.
+      if(this.block){
+        if(hs.every(h=>h.kind==='open'))this.block=false
+        return
       }
+      const pen=hs.find(h=>h.kind==='grab'&&!h.fist)
+      if(pen){
+        this.action={type:'point',p:pen.p}
+        this.status('Отпусти для точки')
+      }else if(this.action?.type==='point'){
+        const act=this.action
+        act.release??=t
+        if(t-act.release<85)return
+        this.action=null
+        if(this.draft.length>=3&&dist(act.p,this.draft[0])<55*u){
+          this.add(model(this.draft));return
+        }
+        if(!this.draft.length||dist(act.p,this.draft.at(-1))>24*u)this.draft.push(act.p)
+      }else this.status(this.draft.length>=3?'Замкни у первой точки':'Щипок для точки')
+      this.cursor=pen?.p||a.tips[1];this.dirty=true
       return
     }
-    this.cancelAt=null
+    if(this.action||this.preview)this.dirty=true
     if(b&&this.objects.length){
       const scale=(a.s+b.s)/2,gap=dist(a.center,b.center)
       const close=a.kind==="open"&&b.kind==="open"&&!a.fist&&!b.fist&&a.tips.every((p,i)=>dist(p,b.tips[i])<.88*scale)
@@ -214,7 +291,7 @@ export class Space{
       else{this.action=null;this.block=true;this.status('')}
       return
     }
-    if(grips.length===2&&!this.draft.length&&(!act||['point','grab'].includes(act.type))){
+    if(grips.length===2&&(!act||act.type==='grab')){
       const [l,r]=grips.map(h=>h.p).sort((a,b)=>a.x-b.x)
       const o=act?.o||pick(l)||pick(r)
       if(dist(l,r)<55*u)return
@@ -231,11 +308,7 @@ export class Space{
       if(h.kind!==act.kind&&!(act.kind==='grab'&&dist(h.tips[0],h.tips[1])<h.s*.42)){
         act.release??=t
         if(t-act.release<85)return
-        if(act.type==='point'){
-          if(this.draft.length>=3&&dist(act.p,this.draft[0])<55*u)this.add(model(this.draft))
-          else if(!this.draft.length||dist(act.p,this.draft.at(-1))>24*u)this.draft.push(act.p)
-        }
-        this.action=null;this.status(this.draft.length?'Щипок в первой вершине замкнёт контур':'')
+        this.action=null;this.status('')
         return
       }
       act.release=null
@@ -264,25 +337,28 @@ export class Space{
     this.preview=this.hold=null
     const h=hs.find(h=>h.kind!=='open')
     this.cursor=h?.p||a.tips[1]
-    if(!h){this.status(this.draft.length?'Добавь вершину или замкни контур':'');return}
+    if(!h){this.status('');return}
     const {p,kind}=h
-    let o=this.draft.length?null:pick(p),type=kind,i
+    let o=pick(p),type=kind,i
     if(kind==='corner'){
       let best=Math.max(45*u,h.s*.42)
       for(const obj of this.objects)project(obj).forEach((q,j)=>{
         if(dist(q,p)<best){best=dist(q,p);i=j;o=obj}
       })
       if(i===undefined)return
-    }else if(!o){
-      if(kind!=='grab')return
-      type='point'
-    }
+    }else if(!o)return
+    this.dirty=true
     this.action={type,kind,p,o,i}
-    this.status({spin:'Вращение',corner:'Вершина',point:'Разожми пальцы для точки',grab:'Перемещение'}[type])
+    this.status({spin:'Вращение',corner:'Вершина',grab:'Перемещение'}[type])
   }
   draw(c,t){
+    this.advance(t)
+    // Keep an unchanged transparent canvas in the compositor over live video.
+    if(!this.dirty&&!this.preview&&!this.burst)return
+    this.dirty=false
+    c.clearRect(0,0,this.w,this.h)
     if(this.burst){
-      if(!this.burst(c,t))this.burst=null
+      if(!this.burst(c,t)){this.burst=null;this.status('')}
       return
     }
     for(const o of this.objects)hologram(c,o,o===this.action?.o,this.unit)
