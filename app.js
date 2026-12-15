@@ -19,6 +19,7 @@ const prism=createPrism(camera,toast,msg=>{
   if($('hint').textContent!==msg)$('hint').textContent=msg
 })
 function switchMode(useHands){
+  measure=performance.now();baseline=count();frames=0
   handsMode=useHands
   $('grid').classList.toggle('selected',!useHands)
   $('prism').classList.toggle('selected',useHands)
@@ -100,7 +101,7 @@ function draw(ms){
   if(video.readyState<2||!video.videoWidth)return
   const t=Math.max(0,ms-startTime)/1000,W=canvas.width,H=canvas.height
   c.clearRect(0,0,W,H)
-  if(handsMode)prism.draw(c,W,H,ms)
+  if(handsMode)prism.draw(c,W,H,ms,incoming||video.currentTime||ms)
   else drawGrid(ms,t,W,H)
   if(t<.2){c.fillStyle='rgba(0,0,0,'+(1-t*5)+')';c.fillRect(0,0,W,H)}
   if(recorder){
@@ -112,7 +113,7 @@ function draw(ms){
   if(ms-measure>=1500){
     const current=count(),rate=1000/(ms-measure)
     const cam=current==null?'—':Math.round((current-baseline)*rate)
-    $('fps').textContent='CAM '+cam+' · FX '+Math.round(frames*rate)
+    $('fps').textContent='CAM '+cam+' · FX '+Math.round(frames*rate)+(handsMode?' · HANDS '+Math.round(prism.takeUpdates()*rate):'')
     $('stats').textContent=sourceMode+' · '+$('fps').textContent
     measure=ms;frames=0;baseline=current
   }

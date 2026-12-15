@@ -1,11 +1,10 @@
 const names=['Спектр','Негатив','Тепловизор','Мозаика','Моно']
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
-const mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2})
-export function rectangle([a,b]){
-  const l=mid(a[0],a[1]),r=mid(b[0],b[1])
-  const h=(distance(a[0],a[1])+distance(b[0],b[1]))/4
-  const k=h/Math.max(1,distance(l,r)),dx=(l.y-r.y)*k,dy=(r.x-l.x)*k
-  return [{x:l.x+dx,y:l.y+dy},{x:r.x+dx,y:r.y+dy},{x:r.x-dx,y:r.y-dy},{x:l.x-dx,y:l.y-dy}]
+// Follow the four real fingertips around their centre, even when one hand flips.
+export function quadrilateral([a,b]){
+  const tips=[a[0],a[1],b[0],b[1]]
+  const x=tips.reduce((v,p)=>v+p.x,0)/4,y=tips.reduce((v,p)=>v+p.y,0)/4
+  return tips.sort((p,q)=>Math.atan2(p.y-y,p.x-x)-Math.atan2(q.y-y,q.x-x))
 }
 // One latch for both hands. The shape stays still until both pinches open.
 export class Gesture {
@@ -36,38 +35,50 @@ export class Gesture {
     return {freeze:true,action}
   }
 }
-function filtered(source,mode,layer){
-  const w=source.width,h=source.height
-  layer??=document.createElement('canvas')
-  if(layer.width!==w||layer.height!==h){layer.width=w;layer.height=h}
-  const ctx=layer.getContext('2d',{willReadFrequently:true})
-  const tiny=mode===3
-  ctx.drawImage(source,0,0,tiny?Math.ceil(w/10):w,tiny?Math.ceil(h/10):h)
-  if(tiny){
-    ctx.imageSmoothingEnabled=false
-    ctx.drawImage(layer,0,0,Math.ceil(w/10),Math.ceil(h/10),0,0,w,h)
+// Keep the camera texture independent of the landmark inference cadence.
+function makeFilter(camera){
+  const normal=document.createElement('canvas'),heat=document.createElement('canvas')
+  const paint=normal.getContext('2d',{alpha:false})
+  const cpu=heat.getContext('2d',{alpha:false,willReadFrequently:true})
+  return (W,H,mode)=>{
+    const thermal=mode===2,tiny=mode===3
+    const scale=(thermal?256:tiny?52:640)/Math.max(W,H)
+    const w=Math.round(W*scale),h=Math.round(H*scale)
+    const layer=thermal?heat:normal,ctx=thermal?cpu:paint
+    if(layer.width!==w||layer.height!==h){layer.width=w;layer.height=h}
+    camera(ctx)
+    if(thermal){
+      const pixels=ctx.getImageData(0,0,w,h),a=pixels.data
+      for(let i=0;i<a.length;i+=4){
+        const y=(77*a[i]+150*a[i+1]+29*a[i+2])>>8
+        a[i]=3*y-95;a[i+1]=3*y-355;a[i+2]=170-Math.abs(y-60)*2+Math.max(0,y-205)*5
+      }
+      ctx.putImageData(pixels,0,0)
+    }else if(!tiny){
+      ctx.globalCompositeOperation=mode===1?'difference':'saturation'
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h)
+      ctx.globalCompositeOperation='source-over'
+    }
     return layer
   }
-  const pixels=ctx.getImageData(0,0,w,h),a=pixels.data
-  for(let i=0;i<a.length;i+=4){
-    const y=(77*a[i]+150*a[i+1]+29*a[i+2])>>8
-    if(mode===1){a[i]=255-a[i];a[i+1]=255-a[i+1];a[i+2]=255-a[i+2]}
-    else if(mode===2){a[i]=3*y-95;a[i+1]=3*y-355;a[i+2]=170-Math.abs(y-60)*2+Math.max(0,y-205)*5}
-    else a[i]=a[i+1]=a[i+2]=y
-  }
-  ctx.putImageData(pixels,0,0)
-  return layer
 }
 export function createPrism(camera,notify,status){
-  let worker,ready=false,busy=false,epoch=0,sent=-Infinity,seen=-Infinity
+  const pool=[]
+  let missed=0,expanded=false,latest=-Infinity,epoch=0,sent=-Infinity,seen=-Infinity
   let flat=false,mode=0,target=null,shape=null,layer=null
   const gesture=new Gesture()
-  const src=document.createElement('canvas'),ctx=src.getContext('2d',{willReadFrequently:true})
+  const filtered=makeFilter(camera)
+  const src=typeof OffscreenCanvas==='function'?new OffscreenCanvas(1,1):document.createElement('canvas')
+  const ctx=src.getContext('2d',{alpha:false})
+  let lastFrame,textureFrame,updates=0
+  function takeUpdates(){const n=updates;updates=0;return n}
   function reset(){
+    updates=0;lastFrame=textureFrame=undefined
     epoch++;target=shape=layer=null;gesture.reset();seen=-Infinity
   }
   function stop(){
-    worker?.terminate();worker=null;busy=ready=false;reset()
+    for(const slot of pool)slot.worker.terminate()
+    pool.length=0;missed=0;expanded=false;reset()
   }
   function fail(error){
     console.warn(error);stop();status('Ошибка распознавания. Выключи и включи «Призму» при подключении к сети.')
@@ -75,19 +86,33 @@ export function createPrism(camera,notify,status){
   function change(action){
     if(action==='shape')flat=!flat
     if(action==='effect')mode=(mode+1)%names.length
-    if(layer)layer=filtered(src,mode,layer)
-    notify((flat?'Прямоугольник':'Призма')+' · '+names[mode])
+    layer=null
+    notify((flat?'Четырёхугольник':'Призма')+' · '+names[mode])
   }
   function start(){
     stop();flat=false;mode=0
     status('Загрузка модели рук…')
-    worker=new Worker('./hands-worker.js')
-    worker.onerror=fail
+    addWorker()
+  }
+  function addWorker(){
+    const worker=new Worker('./hands-worker.js')
+    const slot={worker,busy:true,ready:false,time:0}
+    pool.push(slot)
+    worker.onerror=error=>{
+      if(!pool.includes(slot))return
+      if(pool.length===1)return fail(error)
+      worker.terminate();pool.splice(pool.indexOf(slot),1)
+    }
     worker.onmessage=({data})=>{
-      busy=false
-      if(data.error)return fail(data.error)
-      if(data.ready){ready=true;status('Покажи обе руки');return}
-      if(data.epoch!==epoch||data.hands.length!==2)return
+      if(!pool.includes(slot))return
+      slot.busy=false
+      if(data.error)return worker.onerror(data.error)
+      if(data.ready){slot.ready=true;return}
+      // Each slot has at most one frame in flight. Never rewind the pose.
+      if(data.epoch!==epoch||slot.time<=latest)return
+      latest=slot.time
+      updates++
+      if(data.hands.length!==2)return
       const now=performance.now()
       const hands=data.hands.map(h=>h.map(p=>({x:p.x*src.width,y:p.y*src.height})))
       const {freeze,action}=gesture.update(hands,now)
@@ -102,49 +127,62 @@ export function createPrism(camera,notify,status){
       seen=now;status('')
     }
   }
-  function draw(c,W,H,now){
-    if(!ready)return
-    if(!busy&&now-sent>=40){
-      sent=now;busy=true
-      const k=512/Math.max(W,H)
+  function draw(c,W,H,now,frame){
+    if(!pool.some(slot=>slot.ready))return
+    const fresh=frame!==lastFrame&&now-sent>=14
+    const slot=pool.find(s=>!s.busy)
+    if(fresh&&!slot&&!expanded&&shape&&now-sent<26&&++missed>=8){
+      // Stay single-threaded when the camera or the detector is already the limit.
+      expanded=true
+      try{addWorker()}catch(error){console.warn(error)}
+    }
+    if(fresh&&slot){
+      sent=slot.time=now;slot.busy=true;lastFrame=frame
+      const k=416/Math.max(W,H)
       if(src.width!==Math.round(W*k)||src.height!==Math.round(H*k)){
         src.width=Math.round(W*k);src.height=Math.round(H*k)
       }
       camera(ctx)
-      if(shape)layer=filtered(src,mode,layer)
-      const current=worker,id=epoch
-      createImageBitmap(src).then(image=>{
-        if(current!==worker){image.close();return}
+      const current=slot.worker,id=epoch
+      function submit(image){
+        if(!pool.includes(slot)){image.close();return}
         current.postMessage({image,time:now,epoch:id},[image])
-      }).catch(e=>{if(current===worker)fail(e)})
+      }
+      try{
+        if(src.transferToImageBitmap)submit(src.transferToImageBitmap())
+        else createImageBitmap(src).then(submit).catch(e=>{if(pool.includes(slot))fail(e)})
+      }catch(e){fail(e);return}
     }
     if(now-seen>360){
       if(shape){shape=target=layer=null;gesture.reset()}
       status('Покажи обе руки')
       return
     }
-    if(!shape||!layer)return
+    if(!shape)return
+    if(!layer||frame!==textureFrame){
+      layer=filtered(W,H,mode);textureFrame=frame
+    }
     for(let i=0;i<2;i++)for(let j=0;j<3;j++){
       const p=shape[i][j],to=target[i][j]
       p.x+=(to.x-p.x)*.5;p.y+=(to.y-p.y)*.5
     }
     const w=src.width,h=src.height
     const [a,b]=shape
-    const faces=flat?[rectangle(shape)]:[[a[0],b[0],b[1],a[1]],[a[1],b[1],b[2],a[2]],[a[2],b[2],b[0],a[0]]]
+    const faces=flat?[quadrilateral(shape)]:[[a[0],b[0],b[1],a[1]],[a[1],b[1],b[2],a[2]],[a[2],b[2],b[0],a[0]]]
     c.save();c.scale(W/w,H/h)
     c.imageSmoothingEnabled=mode!==3
-    c.lineWidth=1.1;c.lineJoin='round';c.strokeStyle='#fff'
+    c.lineWidth=w/W;c.lineJoin='round';c.strokeStyle='#ffffffe6'
     function path(face){
       c.beginPath();c.moveTo(face[0].x,face[0].y)
       for(const p of face.slice(1))c.lineTo(p.x,p.y)
       c.closePath()
     }
     faces.forEach((face,i)=>{
-      c.save();path(face);c.clip();c.drawImage(layer,0,0)
+      c.save();path(face);c.clip();c.drawImage(layer,0,0,w,h)
       if(mode===0){
         c.globalCompositeOperation='multiply'
         if(flat){
-          const grad=c.createLinearGradient(face[0].x,face[0].y,face[1].x,face[1].y)
+          const grad=c.createLinearGradient(a[0].x,a[0].y,b[0].x,b[0].y)
           grad.addColorStop(0,'#ff8383');grad.addColorStop(.5,'white');grad.addColorStop(1,'#8585ff')
           c.fillStyle=grad
         }else c.fillStyle=['white','#ff8c8c','#8c8cff'][i]
@@ -152,12 +190,18 @@ export function createPrism(camera,notify,status){
       }
       c.restore()
     })
-    for(const face of faces){path(face);c.stroke()}
-    c.fillStyle='#ffeb37'
-    for(const p of flat?faces[0]:shape.flat()){
-      c.beginPath();c.arc(p.x,p.y,2.4,0,Math.PI*2);c.fill()
+    // Each shared prism edge is stroked once.
+    if(flat)path(faces[0])
+    else{
+      c.beginPath()
+      for(const hand of shape){
+        c.moveTo(hand[0].x,hand[0].y)
+        c.lineTo(hand[1].x,hand[1].y);c.lineTo(hand[2].x,hand[2].y)
+        c.closePath()
+      }
+      for(let j=0;j<3;j++){c.moveTo(a[j].x,a[j].y);c.lineTo(b[j].x,b[j].y)}
     }
-    c.restore()
+    c.stroke();c.restore()
   }
-  return {start,stop,reset,change,draw}
+  return {start,stop,reset,change,draw,takeUpdates}
 }
