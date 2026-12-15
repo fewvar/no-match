@@ -7,12 +7,12 @@ async function start(){
     wasmBinaryPath:base+'vision_wasm_internal.wasm'
   },{
     baseOptions:{modelAssetPath:base+'hand.task'},
-    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.42,minHandPresenceConfidence:.43,minTrackingConfidence:.45
+    runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.58,minHandPresenceConfidence:.55,minTrackingConfidence:.55
   })
   self.onmessage=({data:{image,time,epoch}})=>{
     try{
       const result=detector.detectForVideo(image,time)
-      postMessage({hands:result.landmarks,sides:result.handedness.map(h=>h[0]?.categoryName),epoch})
+      postMessage({hands:result.landmarks,world:result.worldLandmarks,sides:result.handedness.map(h=>h[0]?.categoryName),epoch})
     }catch(error){postMessage({error:String(error)})}
     finally{image.close()}
   }

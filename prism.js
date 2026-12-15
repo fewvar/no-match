@@ -1,4 +1,5 @@
-import {Space} from './space.js'
+import {Tracks} from './tracking.js'
+import {Space,palette} from './space.js'
 const names=['Спектр','Негатив','Тепловизор','Мозаика','Моно']
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
 // Follow the four real fingertips around their centre, even when one hand flips.
@@ -66,28 +67,9 @@ function makeFilter(camera){
 export function createPrism(camera,notify,status){
   const pool=[]
   const scene=new Space(status)
-  let space=false,history=[],lastPose=0
-  // Keep wrist identities across detector reordering. Smooth small jitter more than deliberate motion.
-  function stabilize(hands,t){
-    const old=t-lastPose<210?[...history]:[]
-    history=hands.map(h=>{
-      let best=-1,d=Infinity
-      old.forEach((prev,i)=>{
-        const delta=distance(h[0],prev[0])+distance(h[9],prev[9])
-        if(delta<d){best=i;d=delta}
-      })
-      const size=Math.max(1,distance(h[0],h[9]))
-      if(best<0||d>size*1.65)return h
-      const prior=old.splice(best,1)[0]
-      return h.map((p,i)=>{
-        const q=prior[i],speed=distance(p,q)/size
-        const k=Math.min(.94,.24+speed*3.2)
-        return {x:q.x+(p.x-q.x)*k,y:q.y+(p.y-q.y)*k}
-      })
-    })
-    lastPose=t
-    return history
-  }
+  const menu=palette(document.getElementById('palette'))
+  let space=false
+  const tracks=new Tracks()
   let missed=0,expanded=false,latest=-Infinity,epoch=0,sent=-Infinity,seen=-Infinity
   let flat=false,mode=0,target=null,shape=null,layer=null
   const gesture=new Gesture()
@@ -110,7 +92,7 @@ export function createPrism(camera,notify,status){
   }
   function takeUpdates(){const n=updates;updates=0;return n}
   function reset(){
-    history=[];scene.clearInput()
+    tracks.items=[];scene.clearInput();menu(null)
     previous=slow=samples=relief=empty=0
     updates=0;lastFrame=textureFrame=undefined
     epoch++;target=shape=layer=null;gesture.reset();seen=-Infinity
@@ -129,7 +111,6 @@ export function createPrism(camera,notify,status){
     notify((flat?'Четырёхугольник':'Призма')+' · '+names[mode])
   }
   function start(useSpace=false){
-    if(space!==useSpace){scene.drawing=false;scene.draft=[];scene.fistLocked=false}
     space=useSpace
     stop();flat=false;mode=0
     status('Загрузка модели рук…')
@@ -156,12 +137,14 @@ export function createPrism(camera,notify,status){
       const now=performance.now()
       if(space&&(settings.open||result.open||scene.burst))return
       empty=data.hands.length?0:empty+1
-      const hands=stabilize(data.hands.map(h=>h.map(p=>({x:p.x*src.width,y:p.y*src.height}))),now)
+      const w=space?scene.w:slot.w,h=space?scene.h:slot.h
+      const raw=data.hands.map((hand,i)=>hand.map((p,j)=>({
+        x:p.x*w,y:p.y*h,z:p.z*w,world:data.world?.[i]?.[j],side:data.sides?.[i]
+      })))
+      const tracked=tracks.update(raw,data.sides||[],slot.time)
+      const hands=tracked.map(o=>o.h)
       if(space){
-        const sx=scene.w/src.width,sy=scene.h/src.height
-        // Front-facing input was mirrored for display before detection.
-        const sides=(data.sides||[]).map(side=>slot.mirror?(side==='Left'?'Right':'Left'):side)
-        scene.update(hands.map(h=>h.map(p=>({x:p.x*sx,y:p.y*sy}))),slot.time,sides)
+        scene.update(hands,slot.time,tracked.map(o=>o.id))
         return
       }
       if(hands.length!==2)return
@@ -182,7 +165,7 @@ export function createPrism(camera,notify,status){
     if(space){
       scene.resize(W,H)
       if(settings.open||result.open){
-        if(scene.last)scene.clearInput()
+        if(scene.last||scene.menu){scene.clearInput();menu(null)}
         return
       }
       if(scene.burst){scene.draw(c,now);return}
@@ -201,6 +184,7 @@ export function createPrism(camera,notify,status){
       if(src.width!==Math.round(W*k)||src.height!==Math.round(H*k)){
         src.width=Math.round(W*k);src.height=Math.round(H*k)
       }
+      slot.w=src.width;slot.h=src.height
       camera(ctx)
       const current=slot.worker,id=epoch
       function submit(image){
@@ -212,7 +196,7 @@ export function createPrism(camera,notify,status){
         else createImageBitmap(src).then(submit).catch(e=>{if(pool.includes(slot))fail(e)})
       }catch(e){fail(e);return}
     }
-    if(space){scene.draw(c,now);return}
+    if(space){scene.draw(c,now);menu(scene);return}
     if(now-seen>450){
       if(shape){shape=target=layer=null;gesture.reset()}
       status('Покажи обе руки')
